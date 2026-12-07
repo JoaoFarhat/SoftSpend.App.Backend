@@ -49,12 +49,17 @@ O app usa **SwiftData** como banco local (`CicloSoftex`, `DiaSoftex`, `GastosDia
 
 Spec completa: `docs/migracao-banco-local-ios.md`.
 
-- `Models/SoftSpendSchema.swift` define `SoftSpendSchemaV1` (`VersionedSchema`,
-  versão 1.0.0) e `SoftSpendMigrationPlan` (`schemas = [V1]`, `stages = []`),
-  ambos `nonisolated`.
-- O V1 aponta para as 7 classes vivas e é **exatamente** o schema que a `main`
-  já gravava sem versão. Por isso **qualquer mudança em um `@Model` exige,
-  antes, congelar o V1** em cópias aninhadas e criar o V2 (seção 5 da spec).
+- `Models/SoftSpendSchema.swift` define `SoftSpendSchemaV1` (1.0.0),
+  `SoftSpendSchemaV2` (2.0.0) e `SoftSpendMigrationPlan` (`schemas = [V1, V2]`,
+  um stage `.lightweight` V1 → V2), todos `nonisolated`. O `BancoLocal` abre
+  com o V2.
+- O V1 está **congelado** em 7 classes aninhadas (só propriedades armazenadas,
+  nome de entidade curto, igual ao do banco). Não mexer nelas.
+- O V2 aponta para as classes vivas e acrescenta a moeda:
+  `CicloSoftex.moeda` (`"BRL"`) e `GastosDia.moedaOriginal`/`valorOriginal`/
+  `cotacao` (opcionais). **Qualquer mudança em um `@Model` exige, antes,
+  congelar o V2** em cópias aninhadas e criar o V3 (seção 5 da spec).
+  Testes em `SoftSpendTests/MigracaoV2Tests.swift`.
 - O store continua com o nome `"softspend"` e o arquivo `softspend_v1.sqlite`
   (renomear deixaria os dados atuais órfãos).
 - Não existe mais fallback destrutivo. Se o container não abrir, o erro é logado
