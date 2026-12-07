@@ -123,6 +123,10 @@ jobs:
             # precisamos fazer backup em /tmp (que é legível por todos).
             # ANTES guarda o commit que esta rodando, para o rollback.
             ANTES="$(git rev-parse HEAD)"
+            # 06/12/2026: o servidor saiu do repositório do app iOS. A pasta
+            # ~/SoftSpend continua a mesma; só a origem muda (o reset abaixo
+            # tira da EC2 os arquivos do app que deixaram de existir aqui).
+            git remote set-url origin https://github.com/JoaoFarhat/SoftSpend.App.Backend.git
             git fetch origin
             git reset --hard origin/main
 
