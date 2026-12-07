@@ -578,6 +578,25 @@ Spec: `docs/cartao-sem-open-finance.md` §1 (partes A e B implementadas).
   passo ensina a marcar, em **Cartões**, só os cartões que devem entrar —
   com "Qualquer cartão", todas as compras entram.
 
+### Painel do widget "quanto posso gastar hoje"
+
+- `Compartilhado/PainelHoje.swift` (só Foundation, tipos `nonisolated`,
+  compila também no widget): resumo `Codable` gravado no `UserDefaults` do
+  App Group `group.br.com.softspend.app` (chave `painelHoje`) — o banco
+  SwiftData fica fora do grupo, por isso o resumo vai por defaults.
+  `gravar` devolve `true` só na mudança; `situacao(em:)` acha hoje pelo
+  texto `"yyyy-MM-dd"` gregoriano no fuso do aparelho.
+- `Services/PainelHojeApp.swift` (só app): `montar` usa `cicloDoInicio` +
+  `ResumoViagem`; `atualizar` grava (ou apaga, sem viagem) e chama
+  `WidgetCenter.reloadTimelines(ofKind: "SoftSpendHoje")` só na mudança.
+- `atualizar` é chamado depois do save em `CiclosViewModel.salvarLocal`, no
+  fim da leitura do servidor em `loadCiclos`, ao gravar o gasto do atalho
+  (`RegistroApplePay.registrar`) e no `scenePhase == .background` do
+  `MainView`. `ApagarDadosLocais.apagar` limpa a chave na exclusão de conta.
+- O App Group ainda não existe no provisioning — sem ele,
+  `UserDefaults(suiteName:)` cai no `.standard` (fallback já embutido).
+  Testes em `SoftSpendTests/PainelHojeTests.swift`.
+
 ### Assinatura no app (I1, StoreKit 2)
 
 Spec: `docs/assinatura.md` §3.2. O servidor é a única autoridade sobre o
