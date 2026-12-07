@@ -502,7 +502,7 @@ dígitos, mesmo contrato do Safeel):
   `JANELA_TENTATIVAS`): conta os `400 invalid_reset_code` por e-mail aparado e
   em minúsculas (o MySQL casa o e-mail sem caixa) — `reenviarCodigo()` não
   zera, porque o código novo herda as erradas no servidor — e na 5ª liga
-  `bloqueado`: o erro vira "peça um novo código daqui a 24 horas" e a tela
+  `bloqueado`: o erro vira "peça um novo código daqui a 1 hora" e a tela
   esconde o reenvio (senão o 202 do `esqueci` prometeria um e-mail que o
   servidor se recusa a mandar). `usarOutroEmail()` é a saída; a contagem do
   e-mail trocado recomeça e a do antigo fica guardada. O `pedir()` fecha e

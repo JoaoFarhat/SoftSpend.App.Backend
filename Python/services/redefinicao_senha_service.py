@@ -34,7 +34,7 @@ from services import auth_service
 VALIDADE_MINUTOS = 15
 REENVIO_SEGUNDOS = 60
 MAX_TENTATIVAS = 5
-JANELA_TENTATIVAS = timedelta(hours=24)
+JANELA_TENTATIVAS = timedelta(hours=1)
 
 ERRO_CODIGO_INVALIDO = "invalid_reset_code"
 
