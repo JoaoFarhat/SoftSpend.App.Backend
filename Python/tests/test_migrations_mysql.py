@@ -177,6 +177,18 @@ def test_migrations_num_mysql_de_verdade(mysql):
 
     assert _data_dia_por_client_id(mysql) == esperado
     with mysql.connect() as conexao:
+        # c1e5a7b3d9f2: viagem que já existia fica em reais.
+        assert (
+            conexao.execute(
+                text("SELECT moeda FROM ciclos WHERE client_id = 'ciclo-m'")
+            ).scalar()
+            == "BRL"
+        )
+        colunas_gasto = {
+            coluna["name"] for coluna in inspect(mysql).get_columns("gastos_dia")
+        }
+        assert {"moeda_original", "valor_original", "cotacao"} <= colunas_gasto
+    with mysql.connect() as conexao:
         versao = conexao.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar()

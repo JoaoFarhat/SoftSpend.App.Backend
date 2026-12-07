@@ -55,7 +55,10 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         titulo=gasto.titulo,
         valor=gasto.valor,
         categoria=gasto.categoria,
-        dia_id=dia_id
+        dia_id=dia_id,
+        moeda_original=gasto.moeda_original,
+        valor_original=gasto.valor_original,
+        cotacao=gasto.cotacao,
     )
 
     try:
@@ -186,6 +189,13 @@ def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, use
     gasto.titulo = gasto_request.titulo
     gasto.valor = gasto_request.valor
     gasto.categoria = gasto_request.categoria
+    # Os três campos de moeda andam juntos: o app que não os conhece não manda
+    # nenhuma chave e a cotação gravada fica; com qualquer uma presente, o
+    # `GastoRequest` já garantiu os três preenchidos ou todos `null` (limpa).
+    if gasto_request.mexe_na_moeda():
+        gasto.moeda_original = gasto_request.moeda_original
+        gasto.valor_original = gasto_request.valor_original
+        gasto.cotacao = gasto_request.cotacao
 
     gasto_repository.atualizar_gasto(db, gasto)
     open_finance_reconciliation_service.conciliar_gasto(db, gasto, user_id)

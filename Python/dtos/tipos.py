@@ -36,3 +36,52 @@ def validador_monetario(*campos: str):
         return arredondar_monetario(v)
 
     return _validar
+
+
+# Moedas que o app sabe lançar: a lista do `temMoedaEstrangeira` do app, mais o
+# Real. Viagem sem moeda é "BRL"; gasto em moeda estrangeira guarda a moeda, o
+# valor nela e a cotação usada (reais por 1 unidade), mas `valor` segue em
+# reais e é o único que soma nos totais.
+MOEDA_PADRAO = "BRL"
+MOEDAS_ACEITAS = frozenset(
+    {
+        "BRL", "USD", "EUR", "GBP", "JPY", "ARS", "UYU", "PYG",
+        "CLP", "COP", "MXN", "CAD", "AUD", "CHF", "CNY",
+    }
+)
+
+CASAS_COTACAO = Decimal("0.000001")
+
+
+def validar_moeda(v):
+    """Código de moeda em maiúsculas e dentro de `MOEDAS_ACEITAS` (ou None)."""
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise ValueError("Moeda inválida")
+    codigo = v.strip().upper()
+    if codigo not in MOEDAS_ACEITAS:
+        raise ValueError("Moeda não aceita")
+    return codigo
+
+
+def arredondar_cotacao(v) -> Decimal:
+    """Cotação com 6 casas (ROUND_HALF_UP); ValueError vira 422."""
+    try:
+        d = v if isinstance(v, Decimal) else Decimal(str(v))
+        if not d.is_finite():
+            raise ValueError("Cotação inválida")
+        return d.quantize(CASAS_COTACAO, rounding=ROUND_HALF_UP)
+    except Exception as exc:
+        raise ValueError("Cotação inválida") from exc
+
+
+# Cotação sai como texto com 6 casas ("5.432100"): float perderia casas.
+Cotacao = Annotated[
+    Decimal,
+    PlainSerializer(
+        lambda v: str(v.quantize(CASAS_COTACAO, rounding=ROUND_HALF_UP)),
+        return_type=str,
+        when_used="json",
+    ),
+]

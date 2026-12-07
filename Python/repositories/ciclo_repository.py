@@ -1,6 +1,7 @@
 from decimal import Decimal
 from sqlalchemy.orm import Session, selectinload
 import models
+from dtos.tipos import MOEDA_PADRAO
 
 
 def criar_ciclo(db: Session, ciclo: models.Ciclo):
@@ -93,6 +94,10 @@ def update_ciclo(db: Session, ciclo: models.Ciclo, ciclo_request):
     ciclo.periodo = ciclo_request.periodo
     ciclo.diaria = ciclo_request.diaria
     ciclo.valor_total = ciclo_request.valor_total
+    # App sem a moeda não manda a chave: mantém a gravada. `null` explícito
+    # volta para o padrão (a coluna é NOT NULL).
+    if "moeda" in ciclo_request.model_fields_set:
+        ciclo.moeda = ciclo_request.moeda or MOEDA_PADRAO
     if diaria_mudou:
         # O saldo do dia é a diária menos os gastos dele; diária nova sem
         # recalcular deixaria o relatório e o app com o saldo velho. O ajuste

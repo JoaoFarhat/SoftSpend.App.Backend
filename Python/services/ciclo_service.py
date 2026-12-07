@@ -2,6 +2,7 @@ import models
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from dtos.ciclo import CicloResponse, CicloRequest
+from dtos.tipos import MOEDA_PADRAO
 from repositories import ciclo_repository
 from services import assinatura_service
 from fastapi import HTTPException
@@ -15,6 +16,7 @@ def montar_ciclo(ciclo: CicloRequest) -> models.Ciclo:
         periodo=ciclo.periodo,
         diaria=ciclo.diaria,
         gasto_total=0,
+        moeda=ciclo.moeda or MOEDA_PADRAO,
     )
 
 

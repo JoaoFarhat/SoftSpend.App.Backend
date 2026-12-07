@@ -803,6 +803,26 @@ Cadeia de migrations:
     FK para `users` com `ON DELETE CASCADE`). Sem ela, `POST
     /auth/senha/esqueci` falha com `Table 'softspend.codigos_redefinicao_senha'
     doesn't exist`.
+14. `c1e5a7b3d9f2` — moeda e cotação: `ciclos.moeda` (`String(3)` NOT NULL,
+    `server_default 'BRL'`) e, em `gastos_dia`, `moeda_original`
+    (`String(3)`), `valor_original` (`Numeric(12, 2)`) e `cotacao`
+    (`Numeric(14, 6)`, reais por 1 unidade), anuláveis. Sem ela, qualquer
+    rota de ciclo ou gasto falha com `Unknown column 'ciclos.moeda'`.
+
+## Moeda da viagem e cotação do gasto (servidor)
+
+- `MOEDAS_ACEITAS` (`dtos/tipos.py`): BRL, USD, EUR, GBP, JPY, ARS, UYU,
+  PYG, CLP, COP, MXN, CAD, AUD, CHF, CNY. Fora da lista: 422.
+- `CicloRequest.moeda` opcional: ausente no `POST` vira "BRL"; no `PUT`,
+  ausente mantém a gravada e `null` volta a "BRL".
+- `GastoRequest`: `moeda_original`, `valor_original` e `cotacao` juntos ou
+  nenhum; `moeda_original` nunca "BRL"; `valor` tem de bater com
+  `valor_original × cotacao` (2 casas, `ROUND_HALF_UP`, tolerância R$ 0,01).
+  Senão 422. No `PUT`, nenhuma das três chaves mantém o gravado (o app antigo
+  não as manda); qualquer uma presente regrava as três (`null` limpa).
+- `valor` segue em reais e é o único que soma em saldo, `gasto_total`,
+  diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
+- Testes em `tests/test_moeda_cotacao.py`.
 
 ## Data do dia (servidor)
 

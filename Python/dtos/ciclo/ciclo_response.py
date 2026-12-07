@@ -12,6 +12,7 @@ class CicloResponse(BaseModel):
     diaria: Dinheiro
     titulo: str
     periodo: str
+    moeda: str = "BRL"
     dias: List[DiaResponse]
 
     model_config = ConfigDict(from_attributes=True)

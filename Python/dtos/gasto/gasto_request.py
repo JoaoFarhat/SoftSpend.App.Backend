@@ -1,10 +1,22 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from enums.categoria_enum import Categoria
-from dtos.tipos import validador_monetario
+from dtos.tipos import (
+    MOEDA_PADRAO,
+    arredondar_cotacao,
+    arredondar_monetario,
+    validador_monetario,
+    validar_moeda,
+)
+
+# Diferença máxima aceita entre `valor` e `valor_original × cotacao`
+# arredondado: o app pode arredondar a conta de um jeito um pouco diferente.
+TOLERANCIA_CONVERSAO = Decimal("0.01")
+
+CAMPOS_MOEDA = ("moeda_original", "valor_original", "cotacao")
 
 
 class GastoRequest(BaseModel):
@@ -13,8 +25,34 @@ class GastoRequest(BaseModel):
     valor: Decimal = Field(..., gt=0, max_digits=10, decimal_places=2)
     categoria: Categoria
     dia_id: Optional[int] = Field(default=None, gt=0)
+    # Gasto lançado em moeda estrangeira: a moeda, o valor nela e a cotação
+    # usada (reais por 1 unidade). Os três juntos ou nenhum. `valor` continua
+    # em reais e é o que soma nos totais. No PUT, chave ausente mantém o que
+    # está gravado e `null` limpa (ver `gasto_service.atualizar_gasto`).
+    moeda_original: Optional[str] = None
+    valor_original: Optional[Decimal] = Field(
+        default=None, gt=0, max_digits=12, decimal_places=2
+    )
+    cotacao: Optional[Decimal] = Field(
+        default=None, gt=0, max_digits=14, decimal_places=6
+    )
 
     _arredondar = validador_monetario("valor")
+
+    @field_validator("moeda_original", mode="before")
+    @classmethod
+    def _validar_moeda_original(cls, v):
+        return validar_moeda(v)
+
+    @field_validator("valor_original", mode="before")
+    @classmethod
+    def _arredondar_valor_original(cls, v):
+        return None if v is None else arredondar_monetario(v)
+
+    @field_validator("cotacao", mode="before")
+    @classmethod
+    def _arredondar_cotacao(cls, v):
+        return None if v is None else arredondar_cotacao(v)
 
     @field_validator("titulo")
     @classmethod
@@ -22,3 +60,27 @@ class GastoRequest(BaseModel):
         if not v.strip():
             raise ValueError("Campo não pode conter apenas espaços")
         return v.strip()
+
+    @model_validator(mode="after")
+    def _conferir_conversao(self):
+        preenchidos = [getattr(self, c) is not None for c in CAMPOS_MOEDA]
+        if not any(preenchidos):
+            return self
+        if not all(preenchidos):
+            raise ValueError(
+                "moeda_original, valor_original e cotacao vão juntos"
+            )
+        if self.moeda_original == MOEDA_PADRAO:
+            raise ValueError("moeda_original não pode ser BRL")
+        convertido = (self.valor_original * self.cotacao).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if abs(self.valor - convertido) > TOLERANCIA_CONVERSAO:
+            raise ValueError(
+                "valor não bate com valor_original × cotacao"
+            )
+        return self
+
+    def mexe_na_moeda(self) -> bool:
+        """Se o corpo trouxe alguma das chaves de moeda (mesmo `null`)."""
+        return any(c in self.model_fields_set for c in CAMPOS_MOEDA)

@@ -13,6 +13,12 @@ class Gasto(Base):
     valor = Column(Numeric(10, 2))
     categoria = Column(Enum(Categoria, values_callable=lambda obj: [e.name for e in obj]))
     comprovante_key = Column(String(255), nullable=True)
+    # Gasto em moeda estrangeira: moeda, valor nela e cotação (reais por 1
+    # unidade). Os três juntos ou nenhum; `valor` segue em reais e é o único
+    # que soma em saldo e gasto_total. Migration c1e5a7b3d9f2.
+    moeda_original = Column(String(3), nullable=True)
+    valor_original = Column(Numeric(12, 2), nullable=True)
+    cotacao = Column(Numeric(14, 6), nullable=True)
 
     dia = relationship("Dia", back_populates="gastos")
     open_finance_match = relationship(
