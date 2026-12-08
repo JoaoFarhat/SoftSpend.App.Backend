@@ -237,7 +237,7 @@ def test_corpo_do_email_tem_o_codigo_e_a_validade():
 
 def test_codigo_novo_herda_as_tentativas_erradas(ambiente):
     """Pedir outro codigo a cada minuto nao zera a contagem: depois de 5
-    erradas, nao sai codigo novo ate passar a janela de 24 h."""
+    erradas, nao sai codigo novo ate passar a janela de 1 h."""
     client, SessionLocal, enviados = ambiente
     _cadastrar(client)
     import models
@@ -267,9 +267,42 @@ def test_codigo_novo_herda_as_tentativas_erradas(ambiente):
     assert len(enviados) == 2
 
     # Passada a janela, sai codigo novo com a contagem zerada.
-    passar(24 * 3600)
+    passar(3600)
     _pedir(client)
     assert len(enviados) == 3
+    assert _redefinir(client, enviados[-1][2]).status_code == 204
+
+
+def test_cinco_erradas_travam_o_pedido_por_uma_hora(ambiente):
+    """Depois de 5 codigos errados, a trava vale por 1 h a contar do ultimo
+    codigo: um pedido aos 59 min nao gera e-mail; aos 61 min gera, com a
+    `tentativas` recomeçando zerada."""
+    client, SessionLocal, enviados = ambiente
+    _cadastrar(client)
+    import models
+
+    _pedir(client)
+    errado = "000000" if enviados[0][2] != "000000" else "111111"
+    for _ in range(5):
+        assert _redefinir(client, errado).status_code == 400
+
+    def passar(segundos):
+        with SessionLocal() as db:
+            registro = db.query(models.CodigoRedefinicaoSenha).one()
+            registro.created_at = registro.created_at - timedelta(seconds=segundos)
+            db.commit()
+
+    # Aos 59 min a janela ainda vale: o 202 vem, mas sem e-mail novo.
+    passar(59 * 60)
+    assert _pedir(client).status_code == 202
+    assert len(enviados) == 1
+
+    # Aos 61 min a janela passou: sai codigo novo e a conta zera.
+    passar(2 * 60)
+    assert _pedir(client).status_code == 202
+    assert len(enviados) == 2
+    with SessionLocal() as db:
+        assert db.query(models.CodigoRedefinicaoSenha).one().tentativas == 0
     assert _redefinir(client, enviados[-1][2]).status_code == 204
 
 
