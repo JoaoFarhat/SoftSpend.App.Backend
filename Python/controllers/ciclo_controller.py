@@ -11,6 +11,8 @@ from limiter import limiter
 
 router = APIRouter()
 
+HEADER_PROXIMO_ANTES_DE = "X-Proximo-Antes-De"
+
 
 @router.post("/ciclos", response_model=CicloResponse)
 @limiter.limit("20/minute")
@@ -25,13 +27,17 @@ def criar_ciclo(request: Request, ciclo: CicloRequest, db: Session = Depends(get
 @limiter.limit("60/minute")
 def get_ciclos_resumo(
     request: Request,
+    response: Response,
     antes_de: int | None = Query(None, gt=0),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    return ciclo_service.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+    pagina = ciclo_service.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+    if pagina.proximo_antes_de is not None:
+        response.headers[HEADER_PROXIMO_ANTES_DE] = str(pagina.proximo_antes_de)
+    return pagina.ciclos
 
 
 @router.get("/ciclos/{ciclo_id}", response_model=CicloResponse)

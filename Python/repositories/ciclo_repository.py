@@ -30,6 +30,15 @@ def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, sk
         .all()
     )
 
+
+def existe_ciclo_antes_de(db: Session, user_id: str, antes_de: int) -> bool:
+    return (
+        db.query(models.Ciclo.id)
+        .filter(models.Ciclo.id_usuario == user_id, models.Ciclo.id < antes_de)
+        .first()
+        is not None
+    )
+
 def get_ciclo_by_id(db: Session, ciclo_id: int):
     return (
         db.query(models.Ciclo)
