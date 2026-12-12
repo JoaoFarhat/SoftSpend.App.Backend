@@ -18,28 +18,15 @@ from dtos.dia import DiaRequest
 from services import dia_service
 from test_core_api import (  # noqa: F401  (`ambiente` é o fixture do core)
     USER_A,
-    _ciclo_payload,
+    _criar_ciclo_dia_gasto,
     _dia_payload,
-    _gasto_payload,
     ambiente,
 )
 
 
 def _viagem_com_gasto_e_match(ambiente) -> dict:  # noqa: F811
     client = ambiente.como(USER_A)
-    resposta_ciclo = client.post("/ciclos", json=_ciclo_payload())
-    assert resposta_ciclo.status_code == 200
-    ciclo = resposta_ciclo.json()
-    resposta_dia = client.post(
-        f"/ciclos/{ciclo['id']}/dias", json=_dia_payload()
-    )
-    assert resposta_dia.status_code == 200
-    dia = resposta_dia.json()
-    resposta_gasto = client.post(
-        f"/dias/{dia['id']}/gastos", json=_gasto_payload()
-    )
-    assert resposta_gasto.status_code == 200
-    gasto = resposta_gasto.json()
+    ciclo, _, gasto = _criar_ciclo_dia_gasto(client)
 
     session = ambiente.session
     cartao = models.CreditCardAccount(
