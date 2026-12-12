@@ -273,3 +273,60 @@ Em todos: **sem commit direto na `main`**, PR para o usuário aprovar; a migrati
 - **Sandbox em produção** deixa testadores assinarem de graça (§2.1).
 - **Vínculo pelo `appAccountToken`** impede uma conta de reivindicar a compra de outra; o `409` do §2.3 é o que garante isso.
 - **Dependência da Apple:** com a Apple fora do ar, `/transacoes` dá `503` e a compra fica pendente no app; o acesso já concedido segue valendo até `expira_em`.
+
+## 9. Google Play no servidor (App Android, fase 7)
+
+Decisão do usuário (06/12): a assinatura é **da conta** e vale nas duas lojas. Quem assinou no iPhone usa no Android e vice-versa; só compra e gerenciamento ficam na loja onde a pessoa assinou.
+
+### 9.1 Banco: a mesma linha, colunas novas (migration `d3f7b1c5e9a2`)
+
+`assinaturas` continua com **uma linha por usuário**. Ganha:
+
+- `loja` (`apple`/`google`, padrão `apple` nas linhas antigas): a loja da compra registrada por último. Só serve de desempate.
+- `google_purchase_token` (índice único), `google_order_id`, `google_produto`, `google_status` (mesmos estados da Apple, padrão `none`), `google_expira_em`, `google_renovacao_automatica`, `google_atualizado_em`.
+- Tabela `google_notificacoes` (`message_id` único), no molde de `apple_notificacoes`.
+
+Por que não uma linha por loja: o `app_account_token` é **um por conta** e tem de ser o mesmo nas duas lojas (vai no `appAccountToken` da Apple e no `obfuscatedExternalAccountId` do Google). Com duas linhas, o token se repetiria (ou iria para outra tabela) e todo o caminho da Apple (`buscar`, `obter_ou_criar`, o único de `user_id`, o job, o webhook) teria de mudar. Com colunas novas, o código e os testes da Apple ficam como estão. O downgrade apaga só os dados do Google.
+
+### 9.2 Acesso: a melhor das duas
+
+`assinatura_service.calcular_melhor` roda o mesmo `calcular_acesso` na Apple (colunas sem prefixo) e no Google (`visao_google`): com acesso vence sem acesso; empate fica com `loja`. `tem_acesso`, `BILLING_ENFORCEMENT` e `ACESSO_LIBERADO_USUARIOS` seguem iguais. `GET /api/assinatura` ganha `loja` (`apple`, `google` ou `null` sem compra); `status`, `expira_em` e `produto` são os da loja que vale. Para quem só tem Apple, a resposta é a de antes mais `loja`.
+
+`subscriptionState` → estado (`traduzir_estado_google`):
+
+| Google | SoftSpend |
+| --- | --- |
+| `ACTIVE` | `active` (`trial` se a fase atual tem preço zero: `offerPhase.freeTrial` ou preço da fase 0) |
+| `CANCELED` (renovação desligada) | igual a `ACTIVE` até `expiryTime`, depois `expired` |
+| `IN_GRACE_PERIOD` | `grace` (o `expiryTime` já é o fim da carência) |
+| `ON_HOLD` | `billing_retry` (sem acesso) |
+| `PAUSED`, `EXPIRED`, `PENDING_PURCHASE_CANCELED` | `expired` |
+| `PENDING` | `none` |
+| aviso `SUBSCRIPTION_REVOKED` ou compra anulada, sem acesso no Google | `revoked` |
+| desconhecido | pelas datas |
+
+### 9.3 Rotas
+
+- `POST /api/assinatura/google` (autenticada, 20/min, `{"purchase_token", "produto"}`): confere na `purchases.subscriptionsv2.get` de `br.com.softspend.app` e grava. Produto fora da lista ou compra que o Google não conhece: 400. `obfuscatedExternalAccountId` diferente do `app_account_token` do usuário (ou ausente): 403 sem gravar. Token já ligado a outra conta: 409. Google fora do ar ou sem configuração: 503 sem gravar. Compra nova com `acknowledgementState` pendente é confirmada (`acknowledge`) depois do commit; se falhar, o próximo aviso tenta de novo. Devolve o corpo do GET.
+- **Uma loja por vez:** com assinatura ativa (com acesso) na Apple, `POST /api/assinatura/google` recusa um token novo com 409 "Sua assinatura é do iPhone: gerencie por lá."; com o Google ativo, `/transacoes` recusa uma compra nova da Apple com 409 "Sua assinatura é do Android: gerencie por lá.". Reenviar a compra já ligada passa. Webhooks nunca bloqueiam.
+- `POST /api/webhooks/google` (sem login, 300/min por IP): Pub/Sub por push. Só aceita com o token OIDC do `Authorization` assinado pelo Google, `aud` = `GOOGLE_PUBSUB_AUDIENCE` (401 se não) e `email` = `GOOGLE_PUBSUB_EMAIL` (403 se não). `messageId` repetido: 200 sem processar. Para cada aviso o servidor **busca a compra de novo** no Google; o corpo é só gatilho. A linha é achada pelo token, pelo `linkedPurchaseToken` (troca de plano) ou pelo `obfuscatedExternalAccountId`. Um token novo sem acesso não substitui uma compra do Google ativa. Google fora do ar: 503 e o `messageId` não fica gravado (o Pub/Sub repete). Mensagem ilegível, de outro pacote ou de teste: 200 e só registra.
+- Sem `GOOGLE_PLAY_CREDENCIAIS` as duas rotas novas respondem 503 e nada muda; a Apple segue igual.
+
+### 9.4 Variáveis (na EC2, nunca no repositório)
+
+| Variável | Descrição |
+| --- | --- |
+| `GOOGLE_PLAY_CREDENCIAIS` | Caminho do JSON da conta de serviço com acesso à Play Developer API (arquivo fora do repositório, permissão 600). Sem ela, a cobrança do Google fica desligada |
+| `GOOGLE_PLAY_PACOTE` | Padrão `br.com.softspend.app` |
+| `GOOGLE_PUBSUB_AUDIENCE` | O `aud` configurado na assinatura push do Pub/Sub (ex.: `https://softspend.com.br/api/webhooks/google`) |
+| `GOOGLE_PUBSUB_EMAIL` | E-mail da conta de serviço que o Pub/Sub usa para assinar o token do push |
+
+Nunca vão para log: o conteúdo das credenciais, o access token e o `purchase_token` inteiro (só os 8 primeiros caracteres). As chamadas ao Google usam `urllib`, porque o `httpx` loga a URL (que leva o token) em INFO.
+
+### 9.5 O que falta fora do servidor
+
+- Conta de serviço no Google Cloud com acesso ao app no Play Console, tópico Pub/Sub com push para `/api/webhooks/google` (autenticação OIDC) e o tópico ligado em "Notificações em tempo real" do Play Console.
+- Produtos no Play Console com os mesmos ids da Apple (`br.com.softspend.app.assinatura.mensal`/`.anual`).
+- O app Android manda o `app_account_token` do `GET /api/assinatura` como `obfuscatedAccountId` no `BillingFlowParams`.
+- O job diário (`assinatura_job`) ainda só concilia a Apple; o Google depende dos avisos do Pub/Sub (que o Google repete por até 7 dias).
+- Testes em `Python/tests/test_assinatura_google.py` (Google e token do Pub/Sub trocados por `monkeypatch`, sem rede).

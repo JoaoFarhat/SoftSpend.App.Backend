@@ -10,5 +10,5 @@ from .open_finance import (
 )
 from .user import User
 from .refresh_token import RefreshToken
-from .assinatura import AppleNotificacao, Assinatura
+from .assinatura import AppleNotificacao, Assinatura, GoogleNotificacao
 from .redefinicao_senha import CodigoRedefinicaoSenha

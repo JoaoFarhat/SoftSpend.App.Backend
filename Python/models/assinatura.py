@@ -17,6 +17,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -56,9 +57,24 @@ class Assinatura(Base):
         DateTime, nullable=False, default=func.now(), onupdate=func.now()
     )
 
+    # Loja da compra registrada por último ("apple" ou "google"); as linhas
+    # de antes do Android ficam "apple". As colunas acima sem prefixo são as
+    # da Apple; as `google_*` são as da Play Store (docs/assinatura.md §9).
+    # O acesso vale pela melhor das duas (`assinatura_service.calcular_melhor`).
+    loja = Column(String(10), nullable=False, default="apple", server_default="apple")
+    google_purchase_token = Column(String(512), nullable=True)
+    google_order_id = Column(String(100), nullable=True)
+    google_produto = Column(String(100), nullable=True)
+    google_status = Column(
+        String(20), nullable=False, default="none", server_default="none"
+    )
+    google_expira_em = Column(DateTime, nullable=True)
+    google_renovacao_automatica = Column(Boolean, nullable=True)
+    google_atualizado_em = Column(DateTime, nullable=True)
+
     usuario = relationship("User", back_populates="assinatura")
 
-    # Mesmos nomes da migration a7c3e9f1b5d2.
+    # Mesmos nomes das migrations a7c3e9f1b5d2 e d3f7b1c5e9a2.
     __table_args__ = (
         UniqueConstraint("user_id", name="uix_assinatura_user_id"),
         UniqueConstraint(
@@ -67,6 +83,11 @@ class Assinatura(Base):
         UniqueConstraint(
             "original_transaction_id",
             name="uix_assinatura_original_transaction_id",
+        ),
+        Index(
+            "uix_assinatura_google_purchase_token",
+            "google_purchase_token",
+            unique=True,
         ),
     )
 
@@ -83,4 +104,19 @@ class AppleNotificacao(Base):
 
     __table_args__ = (
         UniqueConstraint("notification_uuid", name="uix_apple_notificacao_uuid"),
+    )
+
+
+class GoogleNotificacao(Base):
+    """Avisos do Pub/Sub (RTDN) já processados: `message_id` único."""
+
+    __tablename__ = "google_notificacoes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    message_id = Column(String(100), nullable=False)
+    tipo = Column(String(50), nullable=False)
+    recebida_em = Column(DateTime, nullable=False, default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uix_google_notificacao_message_id"),
     )
