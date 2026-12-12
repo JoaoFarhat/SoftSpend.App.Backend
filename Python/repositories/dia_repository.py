@@ -1,5 +1,5 @@
 from decimal import Decimal
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 import models
 
 def find_dia(db: Session, dia_id: int, para_atualizar: bool = False):
@@ -36,7 +36,11 @@ def listar_dias_por_ciclo(db: Session, ciclo_id: int, skip: int, limit: int):
         .order_by(models.Dia.data, models.Dia.id)
         .offset(skip)
         .limit(limit)
-        .options(joinedload(models.Dia.gastos))
+        .options(
+            selectinload(models.Dia.gastos)
+            .selectinload(models.Gasto.open_finance_match)
+            .selectinload(models.ExpenseTransactionMatch.transacao)
+        )
         .all()
     )
 
