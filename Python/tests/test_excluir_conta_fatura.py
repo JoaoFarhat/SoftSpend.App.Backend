@@ -34,7 +34,7 @@ INICIO = date(2026, 10, 1)
 # ---------------------------------------------------------------- helpers
 #
 # `_ofx`, `_data`, `_dt`, `_ler` e `_gravar` são o mesmo molde de
-# `test_fatura_s2.py`: o envio usa OFX, que não depende do Gemini.
+# `test_fatura_s2.py`: o envio usa OFX, que não depende da IA.
 
 
 def _ofx(

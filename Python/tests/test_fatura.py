@@ -1,16 +1,16 @@
 """Testes do POST /api/faturas/ler (tarefa S1 da spec cartao-sem-open-finance).
 
-O Gemini é substituído por um falso (`_client` do `fatura_ia_service`):
+O Claude é substituído por um falso (`_client` do `fatura_ia_service`):
 nenhum teste faz chamada real. O rate limit é desligado porque ele é por IP
 e tornaria a suite dependente do total de requisições.
 """
 
 import asyncio
+import base64
 import importlib
 import io
 import logging
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -21,8 +21,9 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from claude_falso import ClienteClaudeFalso, resposta_json
 from enums.categoria_enum import Categoria
-from services import fatura_ia_service
+from services import claude_client, fatura_ia_service
 from services.fatura_arquivo_service import (
     TAMANHO_MAXIMO_PDF,
     ErroFatura,
@@ -81,28 +82,8 @@ VERSION:102
 _CSV = "Data;Descrição;Valor\n01/10/2026;Supermercado;100,00\n02/10/2026;Uber;32,40\n"
 
 
-class _ClienteGeminiFalso:
-    """Imita `_client.models.generate_content` do google-genai."""
-
-    def __init__(self, resposta):
-        self.resposta = resposta
-        self.chamadas = []
-        self.models = self
-
-    def generate_content(self, **kwargs):
-        self.chamadas.append(kwargs)
-        return self.resposta
-
-
-def _resposta_gemini(fatura: FaturaExtraida, finish_reason: str = "STOP"):
-    return SimpleNamespace(
-        parsed=fatura,
-        text="",
-        candidates=[SimpleNamespace(finish_reason=finish_reason)],
-        usage_metadata=SimpleNamespace(
-            prompt_token_count=123, candidates_token_count=45
-        ),
-    )
+def _resposta_claude(fatura: FaturaExtraida, stop_reason: str = "end_turn"):
+    return resposta_json(fatura, stop_reason=stop_reason)
 
 
 def _fatura_extraida(**kwargs) -> FaturaExtraida:
@@ -168,9 +149,9 @@ def client(app_fatura):
 
 
 @pytest.fixture
-def gemini(monkeypatch):
-    """Instala um Gemini falso e devolve a função que define a próxima resposta."""
-    falso = _ClienteGeminiFalso(_resposta_gemini(_fatura_extraida()))
+def claude(monkeypatch):
+    """Instala um Claude falso e o devolve (guarda os pedidos em `chamadas`)."""
+    falso = ClienteClaudeFalso(_resposta_claude(_fatura_extraida()))
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
     return falso
 
@@ -205,7 +186,7 @@ def test_arquivo_de_10mb_mais_1_byte_da_413():
 # ------------------------------------------------------------------- PDF
 
 
-def test_pdf_valido_devolve_compras(client, gemini):
+def test_pdf_valido_devolve_compras(client, claude):
     resposta = _post(client, _pdf(), "fatura.pdf", "application/pdf")
 
     assert resposta.status_code == 200
@@ -230,28 +211,28 @@ def test_pdf_valido_devolve_compras(client, gemini):
     assert compra["match"] is None
 
 
-def test_pdf_11mb_da_413(client, gemini):
+def test_pdf_11mb_da_413(client, claude):
     conteudo = b"%PDF-1.7\n" + b"9" * (11 * 1024 * 1024)
     resposta = _post(client, conteudo, "fatura.pdf", "application/pdf")
     assert resposta.status_code == 413
 
 
-def test_pdf_mais_de_20_paginas_rejeitado(client, gemini):
+def test_pdf_mais_de_20_paginas_rejeitado(client, claude):
     resposta = _post(client, _pdf(paginas=21), "fatura.pdf", "application/pdf")
     assert resposta.status_code == 413
 
 
-def test_arquivo_de_outro_tipo_da_400(client, gemini):
+def test_arquivo_de_outro_tipo_da_400(client, claude):
     resposta = _post(client, _png(), "foto.png", "image/png")
     assert resposta.status_code == 400
 
 
-def test_imagem_renomeada_como_pdf_da_400(client, gemini):
+def test_imagem_renomeada_como_pdf_da_400(client, claude):
     resposta = _post(client, _png(), "fatura.pdf", "application/pdf")
     assert resposta.status_code == 400
 
 
-def test_pdf_com_senha_certa(client, gemini):
+def test_pdf_com_senha_certa(client, claude):
     resposta = _post(
         client, _pdf_com_senha("1234"), "fatura.pdf", "application/pdf", senha="1234"
     )
@@ -259,14 +240,14 @@ def test_pdf_com_senha_certa(client, gemini):
     assert len(resposta.json()["compras"]) == 2
 
 
-def test_pdf_com_senha_errada_da_422(client, gemini):
+def test_pdf_com_senha_errada_da_422(client, claude):
     resposta = _post(
         client, _pdf_com_senha("1234"), "fatura.pdf", "application/pdf", senha="9999"
     )
     assert resposta.status_code == 422
 
 
-def test_pdf_com_senha_ausente_da_422(client, gemini):
+def test_pdf_com_senha_ausente_da_422(client, claude):
     resposta = _post(client, _pdf_com_senha(), "fatura.pdf", "application/pdf")
     assert resposta.status_code == 422
 
@@ -413,8 +394,8 @@ def test_csv_desconhecido_da_422(client):
 
 
 def test_resposta_cortada_por_max_tokens_da_422(client, monkeypatch):
-    falso = _ClienteGeminiFalso(
-        _resposta_gemini(_fatura_extraida(), finish_reason="MAX_TOKENS")
+    falso = ClienteClaudeFalso(
+        _resposta_claude(_fatura_extraida(), stop_reason="max_tokens")
     )
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
 
@@ -424,16 +405,7 @@ def test_resposta_cortada_por_max_tokens_da_422(client, monkeypatch):
 
 
 def test_json_incompativel_da_422_sem_detalhe_tecnico(client, monkeypatch):
-    falso = _ClienteGeminiFalso(
-        SimpleNamespace(
-            parsed=None,
-            text='{"compras": "x"}',
-            candidates=[SimpleNamespace(finish_reason="STOP")],
-            usage_metadata=SimpleNamespace(
-                prompt_token_count=123, candidates_token_count=45
-            ),
-        )
-    )
+    falso = ClienteClaudeFalso(resposta_json(None, texto='{"compras": "x"}'))
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
 
     resposta = _post(client, _pdf(), "fatura.pdf", "application/pdf")
@@ -444,8 +416,8 @@ def test_json_incompativel_da_422_sem_detalhe_tecnico(client, monkeypatch):
 
 
 def test_compras_invalidas_descartadas_com_aviso(client, monkeypatch):
-    falso = _ClienteGeminiFalso(
-        _resposta_gemini(
+    falso = ClienteClaudeFalso(
+        _resposta_claude(
             _fatura_extraida(
                 total_fatura=100.0,
                 compras=[
@@ -468,8 +440,8 @@ def test_compras_invalidas_descartadas_com_aviso(client, monkeypatch):
 
 
 def test_soma_confere_falso(client, monkeypatch):
-    falso = _ClienteGeminiFalso(
-        _resposta_gemini(_fatura_extraida(total_fatura=200.0))
+    falso = ClienteClaudeFalso(
+        _resposta_claude(_fatura_extraida(total_fatura=200.0))
     )
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
 
@@ -480,7 +452,7 @@ def test_soma_confere_falso(client, monkeypatch):
     assert any("soma" in a for a in corpo["avisos"])
 
 
-def test_soma_confere_verdadeiro(client, gemini):
+def test_soma_confere_verdadeiro(client, claude):
     resposta = _post(client, _pdf(), "fatura.pdf", "application/pdf")
     assert resposta.json()["soma_confere"] is True
 
@@ -488,10 +460,72 @@ def test_soma_confere_verdadeiro(client, gemini):
 # -------------------------------------------------- configuração e rotas
 
 
-def test_sem_gemini_key_pdf_da_503_mas_ofx_e_csv_funcionam(client, monkeypatch):
+def test_pedido_ao_claude_manda_pdf_nativo_sem_temperatura(client, claude, monkeypatch):
+    """§2: bloco `document` base64 antes do texto, modelo da variável, 16.384
+    tokens, `effort` baixo e saída estruturada; nada de `temperature`/`top_p`/`top_k`."""
+    monkeypatch.delenv("CLAUDE_EFFORT", raising=False)
+    pdf = _pdf()
+    assert _post(client, pdf, "fatura.pdf", "application/pdf").status_code == 200
+
+    [pedido] = claude.chamadas
+    assert pedido["model"] == claude_client.MODELO
+    assert pedido["max_tokens"] == 16384
+    assert pedido["system"] == fatura_ia_service.PROMPT
+    assert pedido["output_config"]["effort"] == "low"
+    assert pedido["output_config"]["format"] == {
+        "type": "json_schema",
+        "schema": fatura_ia_service.SCHEMA,
+    }
+    for proibido in ("temperature", "top_p", "top_k"):
+        assert proibido not in pedido
+    [mensagem] = pedido["messages"]
+    assert mensagem["role"] == "user"
+    documento, texto = mensagem["content"]
+    assert documento["type"] == "document"
+    assert documento["source"]["media_type"] == "application/pdf"
+    assert base64.standard_b64decode(documento["source"]["data"]) == pdf
+    assert texto["type"] == "text"
+
+
+def test_claude_effort_vem_da_variavel(client, claude, monkeypatch):
+    monkeypatch.setenv("CLAUDE_EFFORT", "medium")
+    assert _post(client, _pdf(), "fatura.pdf", "application/pdf").status_code == 200
+    monkeypatch.setenv("CLAUDE_EFFORT", "turbo")
+    assert _post(client, _pdf(), "fatura.pdf", "application/pdf").status_code == 200
+
+    assert [c["output_config"]["effort"] for c in claude.chamadas] == ["medium", "low"]
+
+
+def test_esquema_da_fatura_segue_as_regras_da_saida_estruturada():
+    """Todo objeto do esquema fecha `additionalProperties` e exige todas as
+    chaves (regra do `output_config.format`)."""
+
+    def _objetos(no):
+        if isinstance(no, dict):
+            if no.get("type") == "object":
+                yield no
+            for valor in no.values():
+                yield from _objetos(valor)
+        elif isinstance(no, list):
+            for valor in no:
+                yield from _objetos(valor)
+
+    objetos = list(_objetos(fatura_ia_service.SCHEMA))
+    assert len(objetos) == 2
+    for objeto in objetos:
+        assert objeto["additionalProperties"] is False
+        assert set(objeto["required"]) == set(objeto["properties"])
+    assert set(fatura_ia_service.SCHEMA["properties"]) == set(FaturaExtraida.model_fields)
+    compra = fatura_ia_service.SCHEMA["properties"]["compras"]["items"]
+    assert set(compra["properties"]) == set(CompraExtraida.model_fields)
+
+
+def test_sem_chave_anthropic_pdf_da_503_mas_ofx_e_csv_funcionam(client, monkeypatch):
     monkeypatch.setattr(fatura_ia_service, "_client", None)
 
-    assert _post(client, _pdf(), "fatura.pdf", "application/pdf").status_code == 503
+    resposta = _post(client, _pdf(), "fatura.pdf", "application/pdf")
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == fatura_ia_service.INDISPONIVEL
     assert _post(client, _OFX.encode(), "fatura.ofx", "application/ofx").status_code == 200
     assert (
         _post(client, _CSV.encode(), "fatura.csv", "text/csv").status_code == 200
@@ -524,7 +558,7 @@ def test_sem_token_da_401(app_fatura):
 # ------------------------------------------------- efeitos colaterais
 
 
-def test_nada_e_gravado_e_storage_nunca_chamado(client, gemini, tmp_path):
+def test_nada_e_gravado_e_storage_nunca_chamado(client, claude, tmp_path):
     from database import Base, get_db
     import models  # noqa: F401  (registra as tabelas no metadata)
 
@@ -558,8 +592,8 @@ def test_nada_e_gravado_e_storage_nunca_chamado(client, gemini, tmp_path):
 
 
 def test_log_nao_contem_descricao_valor_nem_senha(client, monkeypatch, caplog):
-    falso = _ClienteGeminiFalso(
-        _resposta_gemini(
+    falso = ClienteClaudeFalso(
+        _resposta_claude(
             _fatura_extraida(
                 compras=[
                     CompraExtraida(

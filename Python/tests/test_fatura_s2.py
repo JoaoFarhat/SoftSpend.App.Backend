@@ -3,7 +3,7 @@
 Cobre a prévia da conciliação (`ciclo_id` no `POST /api/faturas/ler`), a
 gravação idempotente (`POST /api/faturas`), `/conciliar`, `GET`, `DELETE`,
 as rotas de match e a migration `f2c4e6a8b0d2`. Os envios usam OFX, que não
-depende do Gemini.
+depende da IA.
 """
 
 import importlib

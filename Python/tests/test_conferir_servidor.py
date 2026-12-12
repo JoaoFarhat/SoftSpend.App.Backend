@@ -37,7 +37,7 @@ def _ambiente_ok() -> dict:
         "SECRET_KEY": SEGREDO_ACCESS,
         "REFRESH_TOKEN_SECRET_KEY": SEGREDO_REFRESH,
         "S3_BUCKET": "softspend-comprovantes",
-        "GEMINI_API_KEY": "gemini-chave",
+        "ANTHROPIC_API_KEY": "sk-ant-chave-de-teste",
         "EMAIL_REMETENTE": "SoftSpend <nao-responda@softspend.com.br>",
         "SES_REGION": "sa-east-1",
         "APPLE_BUNDLE_ID": "br.com.softspend.app",
@@ -139,7 +139,7 @@ def test_sem_apple_key_id_sai_1_e_linha_diz_falta(ambiente, capsys):
 
 @pytest.mark.parametrize(
     "ausentes",
-    [("S3_BUCKET",), ("GEMINI_API_KEY",), ("S3_BUCKET", "GEMINI_API_KEY")],
+    [("S3_BUCKET",), ("ANTHROPIC_API_KEY",), ("S3_BUCKET", "ANTHROPIC_API_KEY")],
 )
 def test_integracoes_ausentes_dao_falta(ambiente, capsys, ausentes):
     env = dict(ambiente["env"])
