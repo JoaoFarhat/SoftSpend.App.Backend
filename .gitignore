@@ -72,3 +72,6 @@ fastlane/test_output
 
 # Capturas de tela do redesenho
 capturas/
+
+# Notas reais usadas na medição local da leitura por IA
+notas_reais/
