@@ -420,7 +420,8 @@ com o mesmo e-mail não duplica nada: avisa no stderr e sai sem gravar.
 Testes em `tests/test_conta_demo.py`.
 
 Para conferir se o servidor está pronto para a loja (banco conecta,
-`alembic_version` igual ao head, segredos e `APPLE_*` presentes,
+`alembic_version` igual ao head, segredos, `APPLE_*` e `GOOGLE_*` presentes
+(o JSON do Google Play com permissão 600),
 `EMAIL_REMETENTE` e `SES_REGION` definidas para o "Esqueci minha senha",
 `.cer` em `certificados_apple/`, conta de demonstração liberada, timers da
 conferência das assinaturas e do backup ligados, nginx instalado igual ao

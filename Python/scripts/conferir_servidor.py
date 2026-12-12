@@ -1,4 +1,5 @@
-"""Confere se o servidor está pronto para a loja (assinatura Apple + conta demo).
+"""Confere se o servidor está pronto para a loja (assinaturas Apple/Google
+e conta demo).
 
 Uso, de dentro de `Python/` (na EC2, com o `.env` do serviço):
 
@@ -13,7 +14,9 @@ banco e a pasta `Python/`; `main` só junta as três coisas e imprime.
 """
 
 import ipaddress
+import json
 import os
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -30,6 +33,11 @@ APPLE_OBRIGATORIAS = (
     "APPLE_APP_ID",
     "APPLE_ISSUER_ID",
     "APPLE_KEY_ID",
+)
+GOOGLE_OBRIGATORIAS = (
+    "GOOGLE_PLAY_CREDENCIAIS",
+    "GOOGLE_PUBSUB_AUDIENCE",
+    "GOOGLE_PUBSUB_EMAIL",
 )
 
 
@@ -209,6 +217,51 @@ def conferir_apple(ambiente: dict, sessao, pasta: Path) -> Resultado:
     except OSError:
         return Resultado(False, nome, "APPLE_PRIVATE_KEY_PATH ilegível")
     return Resultado(True, nome, "APPLE_* presentes (chave em arquivo)")
+
+
+def _permissao_arquivo(arquivo: Path) -> int:
+    return stat.S_IMODE(arquivo.stat().st_mode)
+
+
+def conferir_google(ambiente: dict, sessao, pasta: Path) -> Resultado:
+    nome = "Google Play"
+    ausentes = [
+        n for n in GOOGLE_OBRIGATORIAS if not (ambiente.get(n) or "").strip()
+    ]
+    if ausentes:
+        return Resultado(False, nome, f"{', '.join(ausentes)} ausente")
+    arquivo = Path((ambiente.get("GOOGLE_PLAY_CREDENCIAIS") or "").strip())
+    if not arquivo.is_absolute():
+        arquivo = pasta / arquivo
+    if not arquivo.is_file():
+        return Resultado(
+            False, nome, "arquivo de GOOGLE_PLAY_CREDENCIAIS não existe"
+        )
+    try:
+        permissao = _permissao_arquivo(arquivo)
+    except OSError:
+        return Resultado(False, nome, "arquivo de GOOGLE_PLAY_CREDENCIAIS ilegível")
+    if permissao != 0o600:
+        return Resultado(
+            False,
+            nome,
+            f"GOOGLE_PLAY_CREDENCIAIS com permissão {permissao:03o}, não 600",
+        )
+    try:
+        with arquivo.open(encoding="utf-8") as arquivo_credenciais:
+            dados = json.load(arquivo_credenciais)
+    except ValueError:
+        return Resultado(
+            False, nome, "arquivo de GOOGLE_PLAY_CREDENCIAIS não é JSON válido"
+        )
+    except OSError:
+        return Resultado(False, nome, "arquivo de GOOGLE_PLAY_CREDENCIAIS ilegível")
+    client_email = dados.get("client_email") if isinstance(dados, dict) else None
+    if not isinstance(client_email, str) or not client_email.strip():
+        return Resultado(
+            False, nome, "JSON de GOOGLE_PLAY_CREDENCIAIS sem client_email"
+        )
+    return Resultado(True, nome, "credenciais com permissão 600 e Pub/Sub presentes")
 
 
 def conferir_certificados(ambiente: dict, sessao, pasta: Path) -> Resultado:
@@ -467,6 +520,7 @@ CHECAGENS = (
     conferir_integracoes,
     conferir_email,
     conferir_apple,
+    conferir_google,
     conferir_certificados,
     conferir_liberacao,
     conferir_timers,
