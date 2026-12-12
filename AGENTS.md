@@ -95,6 +95,14 @@ Cadeia de migrations:
     (`String(3)`), `valor_original` (`Numeric(12, 2)`) e `cotacao`
     (`Numeric(14, 6)`, reais por 1 unidade), anuláveis. Sem ela, qualquer
     rota de ciclo ou gasto falha com `Unknown column 'ciclos.moeda'`.
+15. `d3f7b1c5e9a2` — assinatura do Google Play (App Android, fase 7):
+    `assinaturas` ganha `loja` (`apple`/`google`, `server_default 'apple'`) e
+    `google_purchase_token` (índice único), `google_order_id`,
+    `google_produto`, `google_status` (default `none`), `google_expira_em`,
+    `google_renovacao_automatica`, `google_atualizado_em`; tabela
+    `google_notificacoes` (`message_id` único). Sem ela, qualquer rota
+    autenticada que olhe a assinatura falha com `Unknown column
+    'assinaturas.loja'`. O downgrade apaga só os dados do Google.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -139,11 +147,9 @@ Greenwich — por isso:
 ## Isolamento por usuário (UUID)
 
 O `User.id` no backend é UUID string. Cada usuário tem identificador globalmente
-único — impossível colidir entre ambientes (dev/prod). No iOS, `CicloSoftex`
-tem `userId: String` que é setado a partir do usuário autenticado. Todas as
-queries SwiftData (fetch, sync, dedup) filtram por `userId`. Isso elimina o
-vazamento de dados entre usuários no mesmo dispositivo **sem precisar deletar
-dados no logout** — dados offline pendentes de sync são preservados.
+único — impossível colidir entre ambientes (dev/prod).
+
+no app: ver `JoaoFarhat/SoftSpend`.
 
 ## Variáveis de ambiente (backend)
 
@@ -219,13 +225,7 @@ janela de data e similaridade textual. `GastoResponse` expõe
 `open_finance_status` (`PENDENTE`, `AUTO_MATCHED`, `REVIEW` ou `CONFIRMED`) e
 o detalhe em `open_finance_match`.
 
-No iOS, `CartaoOpenFinance`, `FaturaCartao` e `TransacaoCartao` são models
-SwiftData somente de leitura cacheados por `backendId`. `OpenFinanceViewModel`
-faz upsert a partir dos DTOs, apaga registros que sumiram no backend e
-reaplica os matches em `GastosDia`. A tela `OpenFinanceView` (hoje fora da
-navegação do visual novo: volta quando o Open Finance estiver ligado, sem "em breve")
-lista cartões, faturas e todas as transações do cartão; `FaturaDetalheView` e
-`CartaoTransacoesView` permitem confirmar ou remover um vínculo em revisão.
+no app: ver `JoaoFarhat/SoftSpend`.
 
 Importar fatura por arquivo (`docs/cartao-sem-open-finance.md` §2, tarefas S1
 e S2). Todas as rotas ficam em `controllers/fatura_controller.py` sob
@@ -283,54 +283,11 @@ aceitam qualquer objeto com `amount`, `date` (`date` ou `datetime`) e
 `merchant_name`/`description`, sem mudar regra nenhuma — a prévia pontua
 compras ainda não gravadas por um adaptador (`_CompraComoTransacao`).
 
-No iOS (tarefa A1, §2.1/§2.5/§2.8), o fluxo mora em
-`ViewModels/ImportarFaturaViewModel.swift` (regra, testável sem tela) e
-`Scenes/ImportarFaturaView.swift` (montagem), aberto pelo menu "⋯" da viagem
-em `DetalheViagemView` ("Importar fatura do cartão", `.sheet`):
+`gasto_service.criar_gasto` chama `conciliar_gasto` ao gravar o gasto: um gasto
+sincronizado depois da importação da fatura pode ganhar o vínculo sem uma
+chamada extra a `/conciliar` (o endpoint continua disponível para reprocessar).
 
-- DTOs em `Models/DTOs/FaturaDTO.swift` (`FaturaLida`, `CompraLida`,
-  `MatchPreviaFatura`): a resposta do `ler` e o corpo do `POST /api/faturas`
-  são a mesma estrutura. `date` do Python serializa "2026-07-21" (dia
-  inteiro), que o `JSONDecoder` compartilhado não aceita — `data`,
-  `fechamento` e `vencimento` têm Codable próprio como início do dia no fuso
-  local, para casar com `DiaSoftex` por `isDate(_:inSameDayAs:)`.
-- `Network/FaturaAPI.swift` é o protocolo injetável (como `SyncAPI`);
-  `NetworkManager` implementa `lerFatura` (multipart `arquivo`/`senha?`/
-  `ciclo_id`, `uploadSession` com teto de 300 s), `gravarFatura`, `conciliarFatura` e os
-  confirm/remover de match. Testes usam `SoftSpendTests/FakeFaturaAPI.swift`.
-- Consentimento (§2.8): `Consentimento.leituraAutomatica` vale para
-  comprovante **e fatura** (texto da `ConsentimentoLeituraView` e do Perfil
-  dizem "foto ou arquivo"); `Consentimento.avisoFatura` guarda se o aviso de
-  uma tela da primeira importação já foi aceito. PDF sem `leituraAutomatica`
-  não lê; OFX/CSV não passam pela IA e vão direto.
-- Conferência em structs (`CompraConferencia`): "Já lançadas" (match, com
-  "Confirmar"/"Desvincular"), "Faltam" (desmarcadas por padrão, "Marcar
-  todas"), estornos/encargos (só leitura) e "Fora desta viagem" (recolhido).
-  Os grupos são locais: `dia == nil` = fora — não depende do `dentro_da_viagem`
-  do servidor, que pode estar vazio quando o ciclo ainda não subiu.
-- Ordem do "Importar" (§2.1): `POST /api/faturas` com todas as compras com
-  dia na viagem ("compras mantidas") → só então os gastos marcados são criados
-  via `CiclosViewModel.createNewGasto` (`.pending`, dia local pela data) →
-  `sync(forcar: true)` esperado com o mesmo teto (`tetoSync`): passado o teto
-  a tela conclui e o envio segue em segundo plano — o servidor concilia cada
-  gasto ao recebê-lo (`gasto_service.criar_gasto` chama `conciliar_gasto`),
-  então os que subirem depois ganham o vínculo sozinhos e o resumo avisa →
-  `/conciliar` → matches aplicados em `GastosDia` →
-  "Desvincular"/"Confirmar" da conferência refeitos no servidor (o `match` da
-  prévia não tem id; o vínculo é localizado pelo `gasto_id`). Falha na
-  gravação → nenhum gasto criado.
-- Sem `vencimento` no arquivo (CSV/OFX sem a data), a conferência mostra um
-  `DatePicker` (`vencimentoInformado`, padrão = data da última compra) e a
-  data vai no envio — sem ela o `POST /api/faturas` responde 422.
-- O `sync(forcar:)` da fatura — antes da leitura e no "Importar" — tem teto
-  (`tetoSync`, 20 s, helper `Services/EsperaComTeto.swift`, o mesmo da
-  exportação): estourado, o fluxo segue e o sync continua em background —
-  **não é cancelado**, senão os itens em voo ganhariam `.failed`+backoff
-  no `SyncActor`. No "Importar", o fechamento do sync liga um marcador
-  (`syncDoImportTerminou`); se a espera volta com ele desligado o
-  `syncEmSegundoPlano` acende e o resumo acrescenta "os gastos novos
-  terminam de ser enviados em segundo plano". A `Task` da leitura é
-  cancelada no `onDisappear` da folha (`cancelarLeitura`).
+no app: ver `JoaoFarhat/SoftSpend`.
 
 Assinatura AS1 (`docs/publicacao.md` §1.4; decisões de 13/11: 14 dias
 grátis, sem assinatura bloqueia ciclo novo, IA, importar fatura e exportar).
@@ -404,6 +361,35 @@ Assinatura AS2 (`docs/assinatura.md` §2): Apple no servidor.
 - Testes em `tests/test_assinatura_as2.py` (`FakeApple`; nenhum chama a
   Apple).
 
+Assinatura no Google Play (`docs/assinatura.md` §9, App Android fase 7). A
+assinatura é da conta e vale nas duas lojas, na **mesma linha** de
+`assinaturas` (colunas `google_*`; o `app_account_token` é um só e vai como
+`obfuscatedExternalAccountId`).
+
+- `assinatura_service.calcular_melhor` roda `calcular_acesso` na Apple e no
+  Google (`visao_google`) e fica com a melhor; `tem_acesso` e o `GET` usam
+  ela. O `GET /api/assinatura` ganha `loja` (`apple`, `google` ou `null`).
+- `services/google_play_service.py` é o único que fala com o Google
+  (`subscriptionsv2.get`, `acknowledge`, token OIDC do Pub/Sub), por `urllib`
+  (o `httpx` loga a URL com o token). Fábricas trocadas nos testes:
+  `obter_cliente_google()` e `_claims_do_token(token)`. Nunca loga o
+  `purchase_token` inteiro (`token_curto`) nem as credenciais.
+- `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
+  produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
+  409 token de outra conta, 503 sem configuração ou Google fora.
+- Uma loja por vez: com acesso pela Apple, a rota do Google recusa token novo
+  (409 "Sua assinatura é do iPhone: gerencie por lá."); com o Google ativo,
+  `/transacoes` recusa compra nova da Apple (409 "…do Android…"). Webhooks
+  nunca bloqueiam.
+- `POST /api/webhooks/google` (Pub/Sub push, 300/min por IP): token OIDC com
+  `aud` = `GOOGLE_PUBSUB_AUDIENCE` (senão 401) e e-mail =
+  `GOOGLE_PUBSUB_EMAIL` (senão 403); `messageId` repetido 200 sem efeito;
+  sempre busca a compra de novo no Google.
+- Variáveis: `GOOGLE_PLAY_CREDENCIAIS` (caminho do JSON da conta de serviço;
+  sem ela as duas rotas dão 503), `GOOGLE_PLAY_PACOTE`,
+  `GOOGLE_PUBSUB_AUDIENCE`, `GOOGLE_PUBSUB_EMAIL`.
+- Testes em `tests/test_assinatura_google.py`.
+
 Conta de demonstração da revisão da Apple (`docs/publicacao.md` §2). Rode de
 dentro de `Python/`:
 
@@ -420,7 +406,8 @@ com o mesmo e-mail não duplica nada: avisa no stderr e sai sem gravar.
 Testes em `tests/test_conta_demo.py`.
 
 Para conferir se o servidor está pronto para a loja (banco conecta,
-`alembic_version` igual ao head, segredos e `APPLE_*` presentes,
+`alembic_version` igual ao head, segredos, `APPLE_*` e `GOOGLE_*` presentes
+(o JSON do Google Play com permissão 600),
 `EMAIL_REMETENTE` e `SES_REGION` definidas para o "Esqueci minha senha",
 `.cer` em `certificados_apple/`, conta de demonstração liberada, timers da
 conferência das assinaturas e do backup ligados, nginx instalado igual ao
@@ -438,6 +425,10 @@ algo. Testes em `tests/test_conferir_servidor.py`.
 | `APPLE_ISSUER_ID` / `APPLE_KEY_ID` | — | Da chave de In-App Purchase |
 | `APPLE_PRIVATE_KEY` | — | Conteúdo do `.p8` (ou `APPLE_PRIVATE_KEY_PATH`, arquivo fora do repositório, permissão 600). Sem as `APPLE_*` (ou sem os certificados), `/transacoes` e o webhook dão 503 e o job sai com 2; `GET /api/assinatura` segue |
 | `APPLE_ACEITA_SANDBOX` | `true` | `false` recusa comprovantes do Sandbox (400) |
+| `GOOGLE_PLAY_CREDENCIAIS` | — | Caminho do JSON da conta de serviço do Google Play, fora do repositório e com permissão 600. Sem ela (ou com arquivo ilegível/incompleto), `/api/assinatura/google` e `/api/webhooks/google` respondem 503 |
+| `GOOGLE_PLAY_PACOTE` | `br.com.softspend.app` | Pacote Android conferido na compra |
+| `GOOGLE_PUBSUB_AUDIENCE` | — | `aud` exigido no token OIDC do Pub/Sub; sem ela o webhook responde 503 |
+| `GOOGLE_PUBSUB_EMAIL` | — | E-mail da conta de serviço exigido no token OIDC do Pub/Sub; sem ela o webhook responde 503 |
 
 | Variável | Default | Descrição |
 | --- | --- | --- |
@@ -476,11 +467,9 @@ Custo: uma consulta indexada em `refresh_tokens.session_id` por requisição aut
 
 Cadastro com e-mail que já tem conta: `POST /auth/register` responde `409
 email_in_use` (`auth_service.EmailJaCadastrado`); `username` repetido segue
-`400`. No app, `APIError.emailJaCadastrado` → `AuthService.emailJaCadastrado`,
-e a `RegisterView` mostra "Já existe uma conta com este e-mail." com "Entrar
-com este e-mail" e "Esqueci minha senha". O `AuthService.errorMessage` é
-compartilhado pelo login e pelo cadastro: a `LoginView` o limpa ao abrir e ao
-fechar cada tela.
+`400`.
+
+no app: ver `JoaoFarhat/SoftSpend`.
 
 Esqueci minha senha (`services/redefinicao_senha_service.py`, código de 6
 dígitos, mesmo contrato do Safeel):
@@ -494,21 +483,9 @@ dígitos, mesmo contrato do Safeel):
   pedido ou sem conta: o mesmo `400 invalid_reset_code`. 5 tentativas erradas
   apagam o código (gravadas com `commit` antes do erro, senão o `get_db`
   desfaria). `nova_senha` segue a regra do cadastro (`_validar_senha_forte`).
-- Ambas com 5/min por IP. No app: link "Esqueceu a senha?" na `LoginView` →
-  `RedefinirSenhaView` + `RedefinirSenhaViewModel` (API injetável
-  `RedefinicaoSenhaAPI`, fake em `SoftSpendTests/FakeRedefinicaoSenhaAPI.swift`);
-  depois da troca, entra direto com a senha nova. O ViewModel espelha a janela
-  do servidor (`maxTentativas`/`horasBloqueio` acompanham `MAX_TENTATIVAS`/
-  `JANELA_TENTATIVAS`): conta os `400 invalid_reset_code` por e-mail aparado e
-  em minúsculas (o MySQL casa o e-mail sem caixa) — `reenviarCodigo()` não
-  zera, porque o código novo herda as erradas no servidor — e na 5ª liga
-  `bloqueado`: o erro vira "peça um novo código daqui a 1 hora" e a tela
-  esconde o reenvio (senão o 202 do `esqueci` prometeria um e-mail que o
-  servidor se recusa a mandar). `usarOutroEmail()` é a saída; a contagem do
-  e-mail trocado recomeça e a do antigo fica guardada. O `pedir()` fecha e
-  abre o `bloqueado` pela contagem do e-mail atual: pedir código de novo para
-  o e-mail já no teto bloqueia sem chamar a API; um e-mail novo passa e
-  desbloqueia.
+- Ambas com 5/min por IP.
+
+no app: ver `JoaoFarhat/SoftSpend`.
 
 E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 
@@ -523,7 +500,7 @@ E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 O backend nao forca TLS no codigo; isso e responsabilidade da camada de proxy.
 Foram adicionados dois mecanismos:
 
-1. **Middleware `EnforceHTTPSMiddleware`** (`middlewares/enforce_https.py`):
+1. **Middleware `EnforceHTTPSMiddleware`** (`middlewares.py`):
    - Le `X-Forwarded-Proto` do proxy.
    - Se for `http`, redireciona `308` para `https://`.
    - Adiciona `Strict-Transport-Security` nas respostas HTTPS.
@@ -572,7 +549,7 @@ rodar o certbot manualmente.
 
 Para evitar criação duplicada quando o app não recebe a resposta do `POST` (ex: timeout com a requisição já processada no backend), todos os models (`Ciclo`, `Dia`, `Gasto`) têm `client_id`.
 
-- O iOS gera `clientId` (UUID) ao criar ciclo, dia ou gasto local.
+- O cliente gera um UUID ao criar ciclo, dia ou gasto local.
 - O `client_id` é enviado nas requisições de criação.
 - O backend verifica se já existe um registro com o mesmo `client_id` e retorna o existente, em vez de criar um novo.
 - Reenvio enquanto o primeiro pedido ainda grava (a busca não acha nada e o
@@ -622,13 +599,11 @@ gasto), o que evita objetos órfãos no bucket. Fluxos suportados no app:
 2. Anexar manualmente durante a criação do gasto.
 3. Anexar depois, reabrindo o gasto salvo para edição.
 
-A nota arquivada mantém a **resolução original** quando cabe: é convertida para
-JPEG e a qualidade cai até 0,4 se passar de 9MB; se ainda não couber, a
-resolução desce em passos de 0,75 (`NotaFiscal.codificar` garante o teto). O
-servidor aceita imagem de até 10 MB no `POST /gastos/{id}/comprovante` (o mesmo
+O servidor aceita imagem de até 10 MB no `POST /gastos/{id}/comprovante` (o mesmo
 teto do PDF; o `POST /gastos/extrair` segue com 5 MB). A redução para 1280px
-existe só para a requisição do OCR. Ver `NotaFiscal.codificar` e
-`NotaFiscal.comprimirParaOCR` em `Services/LancamentoGasto.swift`.
+existe só para a requisição do OCR.
+
+no app: ver `JoaoFarhat/SoftSpend`.
 
 A limpeza do bucket fica em `services/comprovante_cleanup.py`, via listeners do
 SQLAlchemy registrados no import feito pelo `main.py`. O `after_delete` anota as
