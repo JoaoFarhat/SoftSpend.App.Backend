@@ -46,57 +46,83 @@
   <div class="tabela">
     <table>
       <thead>
-        <tr><th>Dado</th><th>Para que serve</th><th>De onde vem</th></tr>
+        <tr><th>Dado</th><th>Para que serve</th><th>De onde vem</th><th>iPhone / Android</th></tr>
       </thead>
       <tbody>
-        <tr><td>Nome, nome de usuário e e-mail</td><td>Criar e identificar a sua conta</td><td>Você informa no cadastro</td></tr>
-        <tr><td>Senha</td><td>Confirmar o seu login. Guardamos só uma versão cifrada (hash), nunca a senha em texto</td><td>Você informa no cadastro</td></tr>
-        <tr><td>Ciclos, dias e gastos (título, valor, categoria e data)</td><td>Mostrar o seu controle de gastos e o saldo diário</td><td>Você lança no app</td></tr>
-        <tr><td>Foto de comprovante</td><td>Ler os dados do gasto com IA, se você pedir</td><td>Você fotografa ou escolhe no aparelho</td></tr>
-        <tr><td>Compra do Apple Pay (estabelecimento, valor e cartão)</td><td>Lançar o gasto no ciclo, se você ativou o atalho "Registrar gasto"</td><td>O Atalhos do iPhone, por ação sua</td></tr>
-        <tr><td>Arquivo de fatura de cartão</td><td>Lançar as compras da fatura no ciclo, se você pedir</td><td>Você escolhe o arquivo</td></tr>
-        <tr><td>Identificadores da compra na Apple</td><td>Saber se a sua assinatura está ativa</td><td>Apple, na compra</td></tr>
-        <tr><td>Registro de sessões (token de renovação, em forma cifrada)</td><td>Manter você conectado com segurança e encerrar sessões</td><td>Gerado no seu login</td></tr>
+        <tr><td>Nome, nome de usuário e e-mail</td><td>Criar e identificar a sua conta</td><td>Você informa no cadastro</td><td>iPhone e Android</td></tr>
+        <tr><td>Senha</td><td>Confirmar o seu login. Guardamos só uma versão cifrada (hash), nunca a senha em texto</td><td>Você informa no cadastro</td><td>iPhone e Android</td></tr>
+        <tr><td>Ciclos, dias e gastos (título, valor, categoria e data)</td><td>Mostrar o seu controle de gastos e o saldo diário</td><td>Você lança no app</td><td>iPhone e Android</td></tr>
+        <tr><td>Foto de comprovante</td><td>Guardar a nota no gasto. Fica cifrada no seu celular e uma cópia vai ao servidor. Com o seu "sim" na Leitura automática, é lida por IA (Anthropic Claude)</td><td>Você fotografa com a <strong>câmera do app</strong> ou escolhe na galeria</td><td>iPhone e Android</td></tr>
+        <tr><td>Texto lido da foto no próprio celular</td><td>Sugerir valor, local e categoria sem internet. <strong>Fica no celular</strong>; não é enviado por causa dessa leitura</td><td>Leitura no aparelho (Google ML Kit, modelo embutido)</td><td>Android</td></tr>
+        <tr><td>Compra do Apple Pay (estabelecimento, valor e cartão)</td><td>Lançar o gasto no ciclo, se você ativou o atalho "Registrar gasto"</td><td>O Atalhos do iPhone, por ação sua</td><td>iPhone</td></tr>
+        <tr><td>Compra registrada pelo atalho "Registrar gasto" (valor, estabelecimento)</td><td>Lançar o gasto na viagem, se você ativou o atalho</td><td>O atalho do Android, por ação sua</td><td>Android</td></tr>
+        <tr><td>Arquivo de fatura de cartão</td><td>Lançar as compras da fatura no ciclo, se você pedir</td><td>Você escolhe o arquivo</td><td>iPhone e Android</td></tr>
+        <tr><td>Identificadores da compra na Apple</td><td>Saber se a sua assinatura está ativa</td><td>Apple, na compra</td><td>iPhone</td></tr>
+        <tr><td>Identificadores da compra no Google Play</td><td>Saber se a assinatura está ativa</td><td>Google Play, na compra (só quando a assinatura chegar ao Android)</td><td>Android</td></tr>
+        <tr><td>Registro de sessões (token de renovação, em forma cifrada)</td><td>Manter você conectado com segurança e encerrar sessões</td><td>Gerado no seu login</td><td>iPhone e Android</td></tr>
       </tbody>
     </table>
   </div>
+  <p>O app pode mostrar avisos de diária (notificação local, criada no próprio celular; você escolhe se permite) e um widget na tela inicial com <strong>valores</strong> (quanto sobra e quanto gastou hoje), sem título nem lista de compras. Em celulares que mostram widgets na tela de bloqueio, esses valores podem aparecer sem desbloquear.</p>
   <p>Não usamos seus dados para publicidade e não fazemos rastreamento entre apps ou sites de terceiros.</p>
 
-  <h2>3. Quem recebe os seus dados</h2>
+  <h2>3. Câmera, fotos e comprovantes</h2>
+  <p><strong>Câmera.</strong> O app pede acesso à câmera só quando você toca em "Fotografar comprovante". Sem a permissão, tudo continua funcionando: você escolhe uma foto na galeria ou lança o gasto à mão. O app não grava vídeo, não usa o microfone e não lê a sua galeria inteira: só o arquivo que você escolher.</p>
+  <p><strong>Onde a foto fica.</strong> A foto do comprovante é cifrada no seu celular com uma chave que fica no cofre do Android (Keystore) e não sai do aparelho. Ela não vai para o backup do Google. Uma cópia cifrada em trânsito (HTTPS) é guardada no servidor, junto do gasto, para você ver o comprovante em outro aparelho. Apagar o gasto ou a conta apaga a foto.</p>
+  <p><strong>Leitura por IA.</strong> A leitura é feita em duas etapas. Primeiro, <strong>no seu celular</strong>, o app lê o texto da foto (Google ML Kit, sem enviar a imagem). Depois, <strong>só se você aceitou a "Leitura automática"</strong>, o servidor envia a foto à Anthropic (Claude) para preencher o gasto. Você pode recusar, ou desligar depois em Perfil → Leitura automática, e continuar lançando à mão.</p>
+
+  <h2>4. Quem recebe os seus dados</h2>
   <ul>
     <li><strong>Anthropic (modelo de IA Claude):</strong> recebe a foto ou o texto do comprovante e da fatura, somente para ler os dados do gasto. Só acontece com o seu consentimento, pedido no app. Pelos termos da Anthropic para a API, o que enviamos não é usado para treinar os modelos; os envios são apagados em até 30 dias, podendo ser guardados por mais tempo só para apurar uso proibido do serviço ou cumprir a lei. O processamento pode ocorrer fora do Brasil.</li>
+    <li><strong>Google ML Kit:</strong> a leitura do texto no celular pode enviar ao Google informações técnicas de funcionamento, como modelo do aparelho e desempenho, sem o conteúdo da foto.</li>
     <li><strong>Amazon Web Services (AWS):</strong> hospeda o servidor e o banco de dados, no Brasil (região de São Paulo).</li>
     <li><strong>Apple:</strong> processa a sua assinatura pela App Store.</li>
+    <li><strong>Google Play:</strong> assinatura, quando existir.</li>
   </ul>
   <p>Não vendemos nem compartilhamos seus dados com outras empresas.</p>
 
-  <h2>4. Por quanto tempo guardamos os dados</h2>
+  <h2>5. Por quanto tempo guardamos os dados</h2>
   <ul>
     <li><strong>Gastos, ciclos e comprovantes:</strong> enquanto a sua conta existir. Ao apagar um gasto, o comprovante vai junto.</li>
     <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar.</li>
     <li><strong>Registros fiscais de compra:</strong> 5 anos, porque a lei fiscal exige.</li>
   </ul>
 
-  <h2>5. Como você pode exercer seus direitos</h2>
+  <h2>6. Como você pode exercer seus direitos</h2>
   <p>Você pode, a qualquer momento:</p>
   <ul>
     <li><strong>ver</strong> os seus dados no app;</li>
     <li><strong>corrigir</strong> os seus dados no app;</li>
-    <li><strong>excluir a sua conta</strong> no app (Perfil → Excluir conta). Isso apaga os seus dados, com o prazo do item 4;</li>
+    <li><strong>excluir a sua conta</strong> no app (Perfil → Excluir conta) ou pelo e-mail <a href="mailto:privacidade@softspend.com.br">privacidade@softspend.com.br</a>. Isso apaga os seus dados, com o prazo do item 5;</li>
     <li><strong>pedir uma cópia</strong> dos seus dados, pelo e-mail de contato.</li>
   </ul>
   <p>Se achar que tratamos seus dados de forma errada, você pode também procurar a Autoridade Nacional de Proteção de Dados (ANPD).</p>
 
-  <h2>6. Segurança</h2>
+  <section id="excluir-conta">
+    <h2>7. Como excluir a sua conta e os seus dados</h2>
+    <ol>
+      <li>Abra o SoftSpend e toque em <strong>Perfil</strong>.</li>
+      <li>No iPhone, toque em <strong>Excluir conta</strong>. No Android, toque em <strong>Apagar conta</strong>.</li>
+      <li>Confirme a exclusão na tela.</li>
+    </ol>
+    <p><strong>Já desinstalou o app?</strong> Envie um pedido de exclusão para <a href="mailto:privacidade@softspend.com.br">privacidade@softspend.com.br</a>.</p>
+    <ul>
+      <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar.</li>
+      <li><strong>Registros fiscais de compra:</strong> 5 anos, porque a lei fiscal exige.</li>
+    </ul>
+  </section>
+
+  <h2>8. Segurança</h2>
   <ul>
     <li>Conexão cifrada (HTTPS) entre o app e o servidor.</li>
     <li>Senha guardada só como hash.</li>
-    <li>Login guardado no Keychain do próprio aparelho.</li>
+    <li>Login guardado no cofre do aparelho (Keychain no iPhone, Keystore no Android).</li>
+    <li>Fotos de comprovante cifradas no aparelho.</li>
     <li>Acesso ao banco restrito ao servidor da aplicação.</li>
   </ul>
   <p>Nenhum sistema é totalmente seguro. Se houver um incidente que possa afetar você, avisaremos por e-mail.</p>
 
-  <h2>7. Mudanças nesta política</h2>
+  <h2>9. Mudanças nesta política</h2>
   <p>Se mudarmos esta política, avisaremos no app antes de a mudança valer.</p>
 
   <footer>

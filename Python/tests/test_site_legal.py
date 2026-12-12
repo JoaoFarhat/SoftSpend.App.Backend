@@ -50,3 +50,17 @@ def test_nginx_serve_as_tres_paginas():
     # As locations ficam no bloco do 443, antes do proxy reverso.
     bloco_443 = conf.split("listen 443", 1)[1]
     assert bloco_443.index("location = /termos") < bloco_443.index("location /")
+
+
+def test_privacidade_cobre_android_camera_e_leitura_no_aparelho():
+    html = (SITE / "privacidade.html").read_text(encoding="utf-8")
+    for trecho in ("Câmera", "Keystore", "Google Play", "ML Kit"):
+        assert trecho in html
+
+
+def test_privacidade_tem_ancora_excluir_conta():
+    html = (SITE / "privacidade.html").read_text(encoding="utf-8")
+    assert html.count('id="excluir-conta"') == 1
+    secao = re.search(r'<section id="excluir-conta">(.*?)</section>', html, re.DOTALL)
+    assert secao is not None
+    assert "privacidade@softspend.com.br" in secao.group(1)
