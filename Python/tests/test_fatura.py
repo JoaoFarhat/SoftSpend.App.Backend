@@ -131,15 +131,18 @@ def app_fatura(monkeypatch):
     app = importlib.import_module("main").app
 
     import limiter as limiter_module
+    from services import limite_ia
 
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
 
     from dependencies import get_current_user_id
 
     app.dependency_overrides[get_current_user_id] = lambda: "user-1"
+    limite_ia._contadores.clear()
     try:
         yield app
     finally:
+        limite_ia._contadores.clear()
         app.dependency_overrides.clear()
 
 
