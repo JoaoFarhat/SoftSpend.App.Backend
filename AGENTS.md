@@ -95,6 +95,14 @@ Cadeia de migrations:
     (`String(3)`), `valor_original` (`Numeric(12, 2)`) e `cotacao`
     (`Numeric(14, 6)`, reais por 1 unidade), anuláveis. Sem ela, qualquer
     rota de ciclo ou gasto falha com `Unknown column 'ciclos.moeda'`.
+15. `d3f7b1c5e9a2` — assinatura do Google Play (App Android, fase 7):
+    `assinaturas` ganha `loja` (`apple`/`google`, `server_default 'apple'`) e
+    `google_purchase_token` (índice único), `google_order_id`,
+    `google_produto`, `google_status` (default `none`), `google_expira_em`,
+    `google_renovacao_automatica`, `google_atualizado_em`; tabela
+    `google_notificacoes` (`message_id` único). Sem ela, qualquer rota
+    autenticada que olhe a assinatura falha com `Unknown column
+    'assinaturas.loja'`. O downgrade apaga só os dados do Google.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -403,6 +411,35 @@ Assinatura AS2 (`docs/assinatura.md` §2): Apple no servidor.
   (sem configuração).
 - Testes em `tests/test_assinatura_as2.py` (`FakeApple`; nenhum chama a
   Apple).
+
+Assinatura no Google Play (`docs/assinatura.md` §9, App Android fase 7). A
+assinatura é da conta e vale nas duas lojas, na **mesma linha** de
+`assinaturas` (colunas `google_*`; o `app_account_token` é um só e vai como
+`obfuscatedExternalAccountId`).
+
+- `assinatura_service.calcular_melhor` roda `calcular_acesso` na Apple e no
+  Google (`visao_google`) e fica com a melhor; `tem_acesso` e o `GET` usam
+  ela. O `GET /api/assinatura` ganha `loja` (`apple`, `google` ou `null`).
+- `services/google_play_service.py` é o único que fala com o Google
+  (`subscriptionsv2.get`, `acknowledge`, token OIDC do Pub/Sub), por `urllib`
+  (o `httpx` loga a URL com o token). Fábricas trocadas nos testes:
+  `obter_cliente_google()` e `_claims_do_token(token)`. Nunca loga o
+  `purchase_token` inteiro (`token_curto`) nem as credenciais.
+- `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
+  produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
+  409 token de outra conta, 503 sem configuração ou Google fora.
+- Uma loja por vez: com acesso pela Apple, a rota do Google recusa token novo
+  (409 "Sua assinatura é do iPhone: gerencie por lá."); com o Google ativo,
+  `/transacoes` recusa compra nova da Apple (409 "…do Android…"). Webhooks
+  nunca bloqueiam.
+- `POST /api/webhooks/google` (Pub/Sub push, 300/min por IP): token OIDC com
+  `aud` = `GOOGLE_PUBSUB_AUDIENCE` (senão 401) e e-mail =
+  `GOOGLE_PUBSUB_EMAIL` (senão 403); `messageId` repetido 200 sem efeito;
+  sempre busca a compra de novo no Google.
+- Variáveis: `GOOGLE_PLAY_CREDENCIAIS` (caminho do JSON da conta de serviço;
+  sem ela as duas rotas dão 503), `GOOGLE_PLAY_PACOTE`,
+  `GOOGLE_PUBSUB_AUDIENCE`, `GOOGLE_PUBSUB_EMAIL`.
+- Testes em `tests/test_assinatura_google.py`.
 
 Conta de demonstração da revisão da Apple (`docs/publicacao.md` §2). Rode de
 dentro de `Python/`:

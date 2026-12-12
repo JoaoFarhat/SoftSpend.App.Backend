@@ -152,25 +152,118 @@ def obter_ou_criar(db: Session, user_id: str) -> models.Assinatura:
     return assinatura
 
 
+# ================================================== duas lojas (fase 7)
+#
+# `docs/assinatura.md` §9. A assinatura é da conta: a mesma linha guarda a
+# compra da Apple (colunas sem prefixo) e a do Google (`google_*`). Cada loja
+# passa pelo mesmo `calcular_acesso`; vale a melhor das duas.
+
+APPLE = "apple"
+GOOGLE = "google"
+LOJAS = (APPLE, GOOGLE)
+ESTADOS_COM_ACESSO = (TRIAL, ACTIVE, GRACE)
+
+
+class _Visao:
+    """O que `calcular_acesso` lê (`status`, `expira_em`, `carencia_ate`)."""
+
+    def __init__(self, status, expira_em, carencia_ate):
+        self.status = status
+        self.expira_em = expira_em
+        self.carencia_ate = carencia_ate
+
+
+def visao_google(assinatura) -> _Visao | None:
+    """Os campos `google_*` no formato que `calcular_acesso` entende.
+
+    O Google não manda data de carência separada: na carência
+    (`IN_GRACE_PERIOD`) o `expiryTime` já é o fim dela, então vira
+    `carencia_ate`. Em `billing_retry` (`ON_HOLD`) não há data que dê acesso.
+    """
+    if assinatura is None:
+        return None
+    status = getattr(assinatura, "google_status", None) or NONE
+    expira_em = getattr(assinatura, "google_expira_em", None)
+    if status == GRACE:
+        return _Visao(GRACE, None, expira_em)
+    if status == BILLING_RETRY:
+        return _Visao(BILLING_RETRY, None, None)
+    return _Visao(status, expira_em, None)
+
+
+def acesso_por_loja(assinatura, agora: datetime) -> dict:
+    """`{"apple": (status, acesso), "google": (status, acesso)}`."""
+    return {
+        APPLE: calcular_acesso(assinatura, agora),
+        GOOGLE: calcular_acesso(visao_google(assinatura), agora),
+    }
+
+
+def calcular_melhor(assinatura, agora: datetime) -> tuple[str, bool, str | None]:
+    """`(status, tem_acesso, loja)` pela melhor das duas lojas.
+
+    Com acesso vence sem acesso; empate fica com a `loja` gravada (a da
+    compra registrada por último). Sem acesso em nenhuma, vale o estado da
+    loja gravada se ela tiver compra, senão o da outra. Sem compra em
+    nenhuma: `("none", False, None)`. Para quem só tem Apple, o resultado
+    é exatamente o `calcular_acesso` de antes.
+    """
+    if assinatura is None:
+        return NONE, False, None
+    por_loja = acesso_por_loja(assinatura, agora)
+    preferida = getattr(assinatura, "loja", None) or APPLE
+    if preferida not in LOJAS:
+        preferida = APPLE
+    ordem = (preferida, GOOGLE if preferida == APPLE else APPLE)
+    for loja in ordem:
+        status, acesso = por_loja[loja]
+        if acesso:
+            return status, True, loja
+    for loja in ordem:
+        status, _ = por_loja[loja]
+        if status != NONE:
+            return status, False, loja
+    return NONE, False, None
+
+
 def tem_acesso(db: Session, user_id: str, agora: datetime | None = None) -> bool:
     """Acesso efetivo: `True` com o interruptor desligado ou id liberado."""
     if not cobranca_ligada() or _liberado(user_id):
         return True
-    _, acesso = calcular_acesso(buscar(db, user_id), agora or agora_utc())
+    _, acesso, _ = calcular_melhor(buscar(db, user_id), agora or agora_utc())
     return acesso
 
 
 def estado(db: Session, user_id: str, agora: datetime | None = None) -> dict:
     """Corpo do `GET /api/assinatura` (cria a linha na primeira vez)."""
     assinatura = obter_ou_criar(db, user_id)
-    status, acesso = calcular_acesso(assinatura, agora or agora_utc())
+    status, acesso, loja = calcular_melhor(assinatura, agora or agora_utc())
+    if loja == GOOGLE:
+        expira_em, produto = assinatura.google_expira_em, assinatura.google_produto
+    else:
+        expira_em, produto = assinatura.expira_em, assinatura.produto
     return {
         "status": status,
         "tem_acesso": acesso or not cobranca_ligada() or _liberado(user_id),
-        "expira_em": assinatura.expira_em,
-        "produto": assinatura.produto,
+        "expira_em": expira_em,
+        "produto": produto,
         "app_account_token": assinatura.app_account_token,
+        "loja": loja,
     }
+
+
+class AssinaturaEmOutraLoja(Exception):
+    """`409`: a conta já tem assinatura ativa na outra loja."""
+
+    def __init__(self, loja: str):
+        super().__init__(loja)
+        self.loja = loja
+
+
+def _ativa_na_loja(assinatura, loja: str, agora: datetime) -> bool:
+    if assinatura is None:
+        return False
+    return acesso_por_loja(assinatura, agora)[loja][1]
 
 
 # ============================================================ AS2: Apple
@@ -280,6 +373,13 @@ def reconciliar(
         assinatura.renovacao_automatica = renovacao.renovacao_automatica
     assinatura.status = traduzir_status(status_apple, transacao, renovacao, agora)
     assinatura.atualizado_em = agora
+    # A loja gravada só passa para a Apple se esta compra dá acesso ou se não
+    # há compra do Google: um aviso velho da Apple não "rouba" a loja.
+    if (
+        assinatura.status in ESTADOS_COM_ACESSO
+        or (getattr(assinatura, "google_status", None) or NONE) == NONE
+    ):
+        assinatura.loja = APPLE
     db.add(assinatura)
     return assinatura
 
@@ -346,6 +446,10 @@ def registrar_transacao(
     dono = _por_transacao_original(db, original)
     if dono is not None and dono.user_id != user_id:
         raise AssinaturaDeOutraConta()
+    # Compra nova da Apple com o Google ativo: gerencia pelo Android (§9.3).
+    # Reenviar a compra da Apple que já está ligada a esta conta passa.
+    if dono is None and _ativa_na_loja(assinatura, GOOGLE, agora):
+        raise AssinaturaEmOutraLoja(GOOGLE)
 
     estado_apple = apple_service.obter_cliente_apple(ambiente).status(original)
 
@@ -449,3 +553,293 @@ def processar_notificacao(
         )
         raise
     return resultado
+
+
+# ========================================================= fase 7: Google
+#
+# `docs/assinatura.md` §9. `reconciliar_google` é o único caminho que grava o
+# estado vindo do Google; a rota e o webhook só a chamam, sempre com a compra
+# buscada de novo na Play Developer API (o corpo do aviso é só gatilho).
+
+
+class CompraDeOutraConta(Exception):
+    """`403`: o `obfuscatedExternalAccountId` não é o token deste usuário."""
+
+
+def traduzir_estado_google(compra, agora: datetime, revogada: bool = False) -> str:
+    """`subscriptionState` → estado do SoftSpend.
+
+    - `ACTIVE` → `trial` na fase de preço zero, senão `active`;
+    - `CANCELED` (renovação desligada, ainda no período pago) → igual a
+      `ACTIVE` até `expira_em`, depois `expired`;
+    - `IN_GRACE_PERIOD` → `grace`; `ON_HOLD` → `billing_retry`;
+    - `PAUSED`, `EXPIRED` e `PENDING_PURCHASE_CANCELED` → `expired`;
+    - `PENDING` (pagamento ainda pendente) → `none`;
+    - reembolso/revogação (aviso `SUBSCRIPTION_REVOKED` ou compra anulada),
+      com a compra já sem acesso no Google → `revoked`;
+    - estado desconhecido → pelas datas.
+    """
+    from services import google_play_service as gp
+
+    agora = _utc_naive(agora)
+    estado_google = compra.estado
+    expira_em = _utc_naive(compra.expira_em)
+    vigente = expira_em is not None and agora < expira_em
+    em_dia = TRIAL if compra.fase_gratis else ACTIVE
+
+    if revogada and estado_google not in (gp.ESTADO_ATIVA, gp.ESTADO_CARENCIA):
+        return REVOKED
+    if estado_google == gp.ESTADO_ATIVA:
+        return em_dia
+    if estado_google == gp.ESTADO_CANCELADA:
+        return em_dia if vigente else EXPIRED
+    if estado_google == gp.ESTADO_CARENCIA:
+        return GRACE
+    if estado_google == gp.ESTADO_SUSPENSA:
+        return BILLING_RETRY
+    if estado_google in (gp.ESTADO_PAUSADA, gp.ESTADO_EXPIRADA, gp.ESTADO_PENDENTE_CANCELADA):
+        return EXPIRED
+    if estado_google == gp.ESTADO_PENDENTE:
+        return NONE
+    logger.warning(
+        "Estado do Google desconhecido (%s); derivando pelas datas", estado_google
+    )
+    return em_dia if vigente else EXPIRED
+
+
+def reconciliar_google(
+    db, assinatura, compra, agora: datetime, revogada: bool = False
+):
+    """Grava na linha o estado que o Google descreve. Não decide o acesso."""
+    agora = _utc_naive(agora)
+    assinatura.google_purchase_token = compra.purchase_token
+    if compra.order_id:
+        assinatura.google_order_id = compra.order_id
+    assinatura.google_produto = compra.produto
+    assinatura.google_expira_em = _utc_naive(compra.expira_em)
+    if compra.renovacao_automatica is not None:
+        assinatura.google_renovacao_automatica = compra.renovacao_automatica
+    assinatura.google_status = traduzir_estado_google(compra, agora, revogada)
+    assinatura.google_atualizado_em = agora
+    if assinatura.google_status in ESTADOS_COM_ACESSO or (assinatura.status or NONE) == NONE:
+        assinatura.loja = GOOGLE
+    db.add(assinatura)
+    return assinatura
+
+
+def _por_purchase_token(db: Session, purchase_token: str):
+    return (
+        db.query(models.Assinatura)
+        .filter(models.Assinatura.google_purchase_token == purchase_token)
+        .first()
+    )
+
+
+def _pode_trocar_token(assinatura, compra, agora: datetime) -> bool:
+    """Um token novo só substitui o gravado se não tirar um acesso que existe.
+
+    Evita que a compra antiga (já vencida) de uma troca de plano, reenviada
+    pelo app ou avisada fora de ordem, apague a compra nova ativa.
+    """
+    atual = assinatura.google_purchase_token
+    if not atual or atual == compra.purchase_token:
+        return True
+    if not _ativa_na_loja(assinatura, GOOGLE, agora):
+        return True
+    return traduzir_estado_google(compra, agora) in ESTADOS_COM_ACESSO
+
+
+def _confirmar_se_pendente(cliente, compra, status: str) -> None:
+    """`acknowledge` da compra nova (sem ele o Google estorna em 3 dias).
+
+    Falha aqui não desfaz a gravação: o próximo aviso do Pub/Sub (ou o app
+    mandando de novo) tenta de novo.
+    """
+    from services import google_play_service as gp
+
+    if not compra.confirmacao_pendente or status not in ESTADOS_COM_ACESSO:
+        return
+    try:
+        cliente.confirmar(compra.produto, compra.purchase_token)
+    except gp.GoogleIndisponivel as exc:
+        logger.warning(
+            "acknowledge da compra %s falhou (%s); fica para o próximo aviso",
+            gp.token_curto(compra.purchase_token), exc,
+        )
+    else:
+        compra.confirmacao_pendente = False
+
+
+def registrar_google(
+    db: Session,
+    user_id: str,
+    purchase_token: str,
+    produto: str,
+    agora: datetime | None = None,
+) -> dict:
+    """`POST /api/assinatura/google`. Devolve o corpo do GET.
+
+    Lança `GoogleNaoConfigurado`/`GoogleIndisponivel` (503), `CompraInvalida`
+    (400), `CompraDeOutraConta` (403), `AssinaturaDeOutraConta` e
+    `AssinaturaEmOutraLoja` (409). Nada é gravado antes da resposta do Google.
+    """
+    from services import google_play_service as gp
+
+    agora = agora or agora_utc()
+    gp.exigir_configuracao()
+    if produto not in gp.PRODUTOS:
+        raise gp.CompraInvalida("produto")
+
+    assinatura = buscar(db, user_id)
+    dono = _por_purchase_token(db, purchase_token)
+    if dono is not None and dono.user_id != user_id:
+        raise AssinaturaDeOutraConta()
+    if dono is None and _ativa_na_loja(assinatura, APPLE, agora):
+        raise AssinaturaEmOutraLoja(APPLE)
+
+    cliente = gp.obter_cliente_google()
+    compra = cliente.obter(purchase_token)
+    if compra is None:
+        raise gp.CompraInvalida("o Google não conhece a compra")
+    if compra.pacote and compra.pacote != gp.pacote():
+        raise gp.CompraInvalida("pacote")
+    if compra.produto != produto:
+        raise gp.CompraInvalida("produto diferente do pedido")
+    if (
+        assinatura is None
+        or not compra.conta_externa
+        or compra.conta_externa.lower() != assinatura.app_account_token.lower()
+    ):
+        raise CompraDeOutraConta()
+
+    if _pode_trocar_token(assinatura, compra, agora):
+        reconciliar_google(db, assinatura, compra, agora)
+    else:
+        logger.info(
+            "Compra %s sem acesso não substitui a compra ativa do Google",
+            gp.token_curto(purchase_token),
+        )
+    try:
+        db.commit()
+    except IntegrityError:
+        # Outra conta ligou o mesmo token no mesmo instante.
+        db.rollback()
+        raise AssinaturaDeOutraConta() from None
+    if assinatura.google_purchase_token == purchase_token:
+        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
+    return estado(db, user_id, agora)
+
+
+def _por_message_id(db: Session, message_id: str):
+    return (
+        db.query(models.GoogleNotificacao)
+        .filter(models.GoogleNotificacao.message_id == message_id)
+        .first()
+    )
+
+
+def _dados_da_mensagem(mensagem: dict) -> dict | None:
+    import base64
+    import binascii
+    import json
+
+    try:
+        bruto = base64.b64decode(mensagem.get("data") or "", validate=False)
+        dados = json.loads(bruto)
+    except (binascii.Error, ValueError, TypeError):
+        return None
+    return dados if isinstance(dados, dict) else None
+
+
+def processar_notificacao_google(
+    db: Session, corpo: dict, agora: datetime | None = None
+) -> str:
+    """`POST /api/webhooks/google` (Pub/Sub push, token OIDC já conferido).
+
+    O aviso só diz qual compra mudou: o estado vem de nova consulta à
+    `subscriptionsv2.get`. Com o Google fora do ar, `GoogleIndisponivel`
+    sobe (a rota responde 503 e o Pub/Sub repete) e o `messageId` não fica
+    gravado. Mensagem ilegível, de outro pacote ou de teste só é registrada
+    (200), senão o Pub/Sub a repetiria até o fim da retenção.
+    """
+    from services import google_play_service as gp
+
+    agora = agora or agora_utc()
+    mensagem = corpo.get("message") if isinstance(corpo, dict) else None
+    if not isinstance(mensagem, dict):
+        raise gp.CompraInvalida("sem message")
+    message_id = str(mensagem.get("messageId") or mensagem.get("message_id") or "")[:100]
+    if not message_id:
+        raise gp.CompraInvalida("sem messageId")
+    if _por_message_id(db, message_id) is not None:
+        return "repetida"
+
+    dados = _dados_da_mensagem(mensagem)
+    tipo = "INVALIDA"
+    resultado = "registrada"
+    purchase_token = None
+    revogada = False
+    if dados is None:
+        resultado = "ilegivel"
+    elif dados.get("packageName") != gp.pacote():
+        tipo = "OUTRO_PACOTE"
+        resultado = "outro_pacote"
+    elif isinstance(dados.get("subscriptionNotification"), dict):
+        aviso = dados["subscriptionNotification"]
+        try:
+            codigo = int(aviso.get("notificationType"))
+        except (TypeError, ValueError):
+            codigo = None
+        tipo = gp.NOTIFICACOES.get(codigo, f"TIPO_{codigo}")[:50]
+        revogada = codigo == gp.NOTIFICACAO_REVOGADA
+        purchase_token = aviso.get("purchaseToken")
+    elif isinstance(dados.get("voidedPurchaseNotification"), dict):
+        tipo = "VOIDED_PURCHASE"
+        revogada = True
+        purchase_token = dados["voidedPurchaseNotification"].get("purchaseToken")
+    elif "testNotification" in dados:
+        tipo = "TEST"
+    else:
+        tipo = "OUTRO"
+
+    registro = models.GoogleNotificacao(message_id=message_id, tipo=tipo, recebida_em=agora)
+    compra = cliente = assinatura = None
+    if purchase_token:
+        cliente = gp.obter_cliente_google()
+        compra = cliente.obter(purchase_token)
+        if compra is None:
+            resultado = "desconhecida_no_google"
+        elif compra.produto not in gp.PRODUTOS:
+            resultado = "produto_desconhecido"
+        else:
+            assinatura = _por_purchase_token(db, purchase_token)
+            if assinatura is None and compra.token_anterior:
+                assinatura = _por_purchase_token(db, compra.token_anterior)
+            if assinatura is None and compra.conta_externa:
+                assinatura = _por_token(db, compra.conta_externa)
+            if assinatura is None:
+                resultado = "desconhecida"
+            else:
+                ocupado = _por_purchase_token(db, purchase_token)
+                if ocupado is not None and ocupado.id != assinatura.id:
+                    resultado = "token_de_outra_conta"
+                    assinatura = None
+                elif _pode_trocar_token(assinatura, compra, agora):
+                    reconciliar_google(db, assinatura, compra, agora, revogada=revogada)
+                    resultado = "reconciliada"
+                else:
+                    resultado = "compra_antiga_ignorada"
+                    assinatura = None
+
+    db.add(registro)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if _por_message_id(db, message_id) is not None:
+            return "repetida"
+        logger.error("Webhook do Google recusado pelo banco (%s)", tipo)
+        raise
+    if assinatura is not None and compra is not None:
+        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
+    return f"{tipo}: {resultado}"
