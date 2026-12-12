@@ -87,10 +87,16 @@ O texto do site é jurídico: PR marcado "precisa da revisão do dono", como os 
 
 ## 7. Medir o acerto (antes de publicar)
 
-Script `Python/scripts/medir_leitura.py` (não roda no CI; precisa da chave): lê uma pasta local `notas_reais/` (fora do repositório, no `.gitignore`) com as fotos/PDFs e um `gabarito.csv` (arquivo, título, valor, categoria; para fatura, nº de compras e total) e imprime, **sem imprimir os dados**, só as taxas:
+Script `Python/scripts/medir_leitura.py` (não roda no CI; precisa da chave): lê uma pasta local `notas_reais/` (fora do versionamento, no `.gitignore`) com as fotos/PDFs e um `gabarito.csv`, e imprime, **sem imprimir os dados**, só as taxas. Com a pasta na raiz do repositório:
 
-- comprovante: valor exato, categoria certa, título aceito (conferência manual guiada: o script lista só os que diferem), tokens e custo médios;
-- fatura: `soma_confere`, nº de compras igual, valor por compra certo.
+```bash
+cd Python && python -m scripts.medir_leitura ../notas_reais
+```
+
+O CSV usa o cabeçalho `tipo,arquivo,titulo,valor,categoria,compras,total,senha`. Comprovante é uma linha por arquivo, com `titulo`, `valor` e `categoria`. Fatura repete o mesmo `arquivo` em uma linha por lançamento: cada `valor` é o valor esperado daquele lançamento, e `compras` + `total` vão na primeira linha da fatura (ou se repetem iguais nas demais). `tipo` é opcional — linha com `compras`/`total` entra como fatura e as demais como comprovante — e `senha` é opcional, só para PDF protegido. O CSV pode ser separado por vírgula ou ponto e vírgula; valores podem usar ponto ou vírgula decimal. A saída nunca traz nome de arquivo, título, valor, descrição, conteúdo lido nem senha: a conferência manual de título é guiada só pela **linha do gabarito** que divergiu.
+
+- comprovante: valor exato, categoria certa, título aceito, tokens e custo médios;
+- fatura: `soma_confere`, nº de compras igual, total certo e valor por compra certo.
 
 Meta para publicar: **valor exato ≥ 95%** e **categoria ≥ 85%** nos comprovantes (mínimo 30 notas, incluindo foto ruim, cupom amassado, nota de app); **`soma_confere` ≥ 90%** em ≥ 5 faturas de bancos diferentes. Abaixo disso, subir degrau a degrau e medir de novo: `CLAUDE_EFFORT=medium` → `claude-sonnet-5-5` só para fatura (US$ 2 / US$ 10 por milhão: ≈ 20× o custo do Haiku, ≈ US$ 0,05 por fatura típica, ainda aceitável). Quem escolhe o degrau, se for preciso, é o usuário.
 
