@@ -260,8 +260,8 @@ rodar é o usuário.
 
 ## 10. O que este documento não cobre
 
-- **`.env` da EC2** (`SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`, chaves S3 e
-  Gemini): guardar uma cópia no gerenciador de senhas do usuário. Sem ela, um
+- **`.env` da EC2** (`SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`, chaves S3 e da
+  Anthropic): guardar uma cópia no gerenciador de senhas do usuário. Sem ela, um
   servidor novo precisa de segredos novos (todo mundo teria que logar de novo).
 - **Comprovantes** (bucket S3 dos anexos): tarefa à parte, ligar o
   versionamento no bucket deles (`docs/publicacao.md`, §3, linha "Notas (S3)", e §4, item 9).
