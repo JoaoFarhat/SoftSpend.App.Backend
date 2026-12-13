@@ -9,7 +9,7 @@ O teto `MAX_IMAGEM_PIXELS` (`S3_MAX_IMAGEM_PIXELS`, padrao 70 Mpx — acima do
 panorama do iPhone) e conferido logo apos o `Image.open`, que so le o
 cabecalho: um PNG de 10 MB pode ter ~170 milhoes de pixels e ocupar ~700 MB
 ao decodificar. Acima dele o upload responde 422 e o OCR levanta
-`SemRespostaGemini` (a cota do dia volta).
+`SemRespostaClaude` (a cota do dia volta).
 
 O `storage_service._client` e trocado por um falso que guarda os `put_object`,
 para o `salvar_comprovante` real rodar de ponta a ponta sem S3.
@@ -163,7 +163,7 @@ def test_extrair_com_imagem_acima_do_teto_devolve_a_vaga_do_dia(
 ):
     """PNG 200x200 com o teto de pixels em 10.000 e cota diaria de 1: as
     duas respostas sao 422 (nunca 429) — a vaga do `contar` volta no
-    `except SemRespostaGemini` da rota."""
+    `except SemRespostaClaude` da rota."""
     monkeypatch.delenv("BILLING_ENFORCEMENT", raising=False)
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     monkeypatch.setattr(storage_service, "MAX_IMAGEM_PIXELS", 10_000)
@@ -205,7 +205,7 @@ def test_imagem_acima_do_teto_de_pixels_da_422(ambiente, monkeypatch):
 def test_ocr_recusa_imagem_acima_do_teto_de_pixels(monkeypatch):
     monkeypatch.setattr(storage_service, "MAX_IMAGEM_PIXELS", 10_000)
 
-    with pytest.raises(ocr_service.SemRespostaGemini) as erro:
+    with pytest.raises(ocr_service.SemRespostaClaude) as erro:
         ocr_service._preprocessar_imagem(_png(200, 200))
 
     assert erro.value.status_code == 422

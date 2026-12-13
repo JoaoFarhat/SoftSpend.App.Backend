@@ -201,7 +201,7 @@ def test_ocr_devolve_vaga_quando_a_decodificacao_falha(monkeypatch):
 
     monkeypatch.setattr(ImageOps, "exif_transpose", quebrar)
 
-    with pytest.raises(ocr_service.SemRespostaGemini, match="Não foi possível abrir esta imagem"):
+    with pytest.raises(ocr_service.SemRespostaClaude, match="Não foi possível abrir esta imagem"):
         ocr_service._preprocessar_imagem(_jpeg())
 
     # O `with` devolveu a vaga no erro: ela continua livre.
@@ -216,5 +216,5 @@ def test_ocr_teto_de_pixels_nao_espera_vaga(monkeypatch):
     monkeypatch.setattr(storage_service, "MAX_IMAGEM_PIXELS", 10)
 
     # Se o teto ficasse dentro do semáforo isto travaria esperando a vaga.
-    with pytest.raises(ocr_service.SemRespostaGemini, match="Imagem grande demais"):
+    with pytest.raises(ocr_service.SemRespostaClaude, match="Imagem grande demais"):
         ocr_service._preprocessar_imagem(_jpeg())

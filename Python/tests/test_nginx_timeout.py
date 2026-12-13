@@ -1,7 +1,7 @@
 """Timeout do proxy do nginx para pedidos longos.
 
-A leitura da fatura em PDF pelo Gemini pode levar ~2 min (TIMEOUT_MS de 60 s
-com HttpRetryOptions attempts=2) e o relatório em PDF com muitas notas também
+A leitura da fatura em PDF pelo Claude pode levar ~2 min (TIMEOUT_SEGUNDOS de
+60 s com uma nova tentativa do SDK) e o relatório em PDF com muitas notas também
 passa de 1 min, enquanto o app espera até 300 s (uploadSession). Sem
 proxy_read_timeout o nginx usa o default de 60 s e responde 504 enquanto o
 uvicorn ainda processa — e a fatura gasta a vaga do dia da IA mesmo assim.
@@ -23,9 +23,10 @@ RAIZ = Path(__file__).resolve().parents[2]
 NGINX_CONF = RAIZ / "deploy" / "ec2" / "nginx-softspend.conf"
 SETUP_SH = RAIZ / "deploy" / "ec2" / "setup.sh"
 
-# Piso: a fatura pode esperar 2 tentativas de TIMEOUT_MS (+ retry) — o nginx
-# precisa passar disso com folga. Teto: os 300 s da uploadSession do app.
-PISO_S = 2 * fatura_ia_service.TIMEOUT_MS / 1000 + 10
+# Piso: a fatura pode esperar 2 tentativas de TIMEOUT_SEGUNDOS (o cliente do
+# Claude tem `max_retries=1`) — o nginx precisa passar disso com folga.
+# Teto: os 300 s da uploadSession do app.
+PISO_S = 2 * fatura_ia_service.TIMEOUT_SEGUNDOS + 10
 TETO_S = 300
 
 

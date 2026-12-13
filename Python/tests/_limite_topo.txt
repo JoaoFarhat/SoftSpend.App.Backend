@@ -1,0 +1,1 @@
+APAGAR: arquivo temporário da troca do Gemini pelo Claude (não commitar).
