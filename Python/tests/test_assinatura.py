@@ -473,8 +473,25 @@ def test_migration_sobe_e_desce(tmp_path):
 
 
 def test_modelo_bate_com_a_migration(tmp_path):
-    """create_all e a migration geram as mesmas colunas e constraints."""
+    """create_all e as migrations geram as mesmas colunas e constraints.
+
+    A d3f7b1c5e9a2 (Google Play, fase 7) acrescenta colunas a `assinaturas`
+    e a tabela `google_notificacoes`; roda logo depois da a7c3e9f1b5d2.
+    """
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
     from database import Base
+
+    def executar_migracao_google(engine, funcao):
+        caminho = _CAMINHO_MIGRACAO.with_name("d3f7b1c5e9a2_assinatura_google.py")
+        spec = importlib.util.spec_from_file_location("d3f7b1c5e9a2_migracao", caminho)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        with engine.connect() as conexao:
+            contexto = MigrationContext.configure(conexao)
+            with Operations.context(contexto):
+                getattr(modulo, funcao)()
+            conexao.commit()
 
     engine_modelo = create_engine(f"sqlite:///{tmp_path}/modelo.db")
     Base.metadata.create_all(engine_modelo)
@@ -482,10 +499,14 @@ def test_modelo_bate_com_a_migration(tmp_path):
     with engine_migr.begin() as conexao:
         conexao.execute(text("CREATE TABLE users (id VARCHAR(36) PRIMARY KEY)"))
     _executar_migracao(engine_migr, "upgrade")
+    executar_migracao_google(engine_migr, "upgrade")
 
-    for tabela in ("assinaturas", "apple_notificacoes"):
+    for tabela in ("assinaturas", "apple_notificacoes", "google_notificacoes"):
         a, b = inspect(engine_modelo), inspect(engine_migr)
         assert {c["name"] for c in a.get_columns(tabela)} == {c["name"] for c in b.get_columns(tabela)}
         assert {u["name"] for u in a.get_unique_constraints(tabela)} == {
             u["name"] for u in b.get_unique_constraints(tabela)
+        }
+        assert {i["name"] for i in a.get_indexes(tabela) if i.get("unique")} == {
+            i["name"] for i in b.get_indexes(tabela) if i.get("unique")
         }

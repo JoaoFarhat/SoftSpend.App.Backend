@@ -7,9 +7,14 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_user_id
-from dtos.assinatura import AssinaturaResponse, TransacaoRequest
+from dtos.assinatura import (
+    AssinaturaResponse,
+    CompraGoogleRequest,
+    TransacaoRequest,
+)
 from limiter import limiter, get_real_ip
 from services import apple_service, assinatura_service
+from services import google_play_service
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +24,11 @@ MSG_INVALIDO = "Comprovante da compra inválido."
 MSG_OUTRA_CONTA = "Esta assinatura pertence a outra conta do SoftSpend."
 MSG_APPLE_FORA = "Tente de novo em instantes."
 MSG_NAO_CONFIGURADA = "Assinatura indisponível no momento."
+MSG_CONTA_DA_COMPRA = "Esta compra foi feita em outra conta do SoftSpend."
+MSG_OUTRA_LOJA = {
+    assinatura_service.APPLE: "Sua assinatura é do iPhone: gerencie por lá.",
+    assinatura_service.GOOGLE: "Sua assinatura é do Android: gerencie por lá.",
+}
 
 
 @router.get("/api/assinatura", response_model=AssinaturaResponse)
@@ -58,6 +68,10 @@ def registrar_transacao(
         db.rollback()
         logger.info("Transação de outra conta recusada")
         raise HTTPException(status_code=409, detail=MSG_OUTRA_CONTA)
+    except assinatura_service.AssinaturaEmOutraLoja as exc:
+        db.rollback()
+        logger.info("Compra da Apple recusada: assinatura ativa na outra loja")
+        raise HTTPException(status_code=409, detail=MSG_OUTRA_LOJA[exc.loja])
     except apple_service.AppleIndisponivel:
         db.rollback()
         logger.warning("Apple indisponível em /transacoes")
@@ -100,3 +114,104 @@ async def webhook_apple(request: Request, db: Session = Depends(get_db)):
     if not isinstance(signed_payload, str) or not signed_payload:
         return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
     return await run_in_threadpool(_processar, db, signed_payload)
+
+
+# ================================================== Google Play (fase 7)
+
+
+@router.post("/api/assinatura/google", response_model=AssinaturaResponse)
+@limiter.limit("20/minute")
+def registrar_compra_google(
+    request: Request,
+    corpo: CompraGoogleRequest,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Recebe o `purchaseToken` da compra no Google Play (`docs/assinatura.md` §9.3)."""
+    try:
+        return assinatura_service.registrar_google(
+            db, user_id, corpo.purchase_token, corpo.produto
+        )
+    except google_play_service.GoogleNaoConfigurado:
+        db.rollback()
+        logger.error("POST /api/assinatura/google sem configuração do Google")
+        raise HTTPException(status_code=503, detail=MSG_NAO_CONFIGURADA)
+    except google_play_service.CompraInvalida as exc:
+        db.rollback()
+        logger.info("Compra do Google recusada: %s", exc)
+        raise HTTPException(status_code=400, detail=MSG_INVALIDO)
+    except assinatura_service.CompraDeOutraConta:
+        db.rollback()
+        logger.info("Compra do Google de outra conta recusada (403)")
+        raise HTTPException(status_code=403, detail=MSG_CONTA_DA_COMPRA)
+    except assinatura_service.AssinaturaDeOutraConta:
+        db.rollback()
+        logger.info("Compra do Google já ligada a outra conta (409)")
+        raise HTTPException(status_code=409, detail=MSG_OUTRA_CONTA)
+    except assinatura_service.AssinaturaEmOutraLoja as exc:
+        db.rollback()
+        logger.info("Compra do Google recusada: assinatura ativa na outra loja")
+        raise HTTPException(status_code=409, detail=MSG_OUTRA_LOJA[exc.loja])
+    except google_play_service.GoogleIndisponivel:
+        db.rollback()
+        logger.warning("Google indisponível em /api/assinatura/google")
+        raise HTTPException(status_code=503, detail=MSG_APPLE_FORA)
+
+
+def _processar_google(db: Session, authorization: str | None, corpo) -> JSONResponse:
+    try:
+        google_play_service.exigir_configuracao()
+        google_play_service.verificar_pubsub(authorization)
+    except google_play_service.GoogleNaoConfigurado:
+        logger.error("Webhook do Google sem configuração")
+        return JSONResponse(status_code=503, content={"error": MSG_NAO_CONFIGURADA})
+    except google_play_service.TokenPubSubInvalido as exc:
+        logger.warning("Webhook do Google com token inválido: %s", exc)
+        return JSONResponse(status_code=401, content={"error": "Não autorizado."})
+    except google_play_service.RemetentePubSubErrado:
+        logger.warning("Webhook do Google de outro remetente")
+        return JSONResponse(status_code=403, content={"error": "Proibido."})
+    except google_play_service.GoogleIndisponivel:
+        logger.warning("Chaves do Google indisponíveis no webhook")
+        return JSONResponse(status_code=503, content={"error": MSG_APPLE_FORA})
+
+    if not isinstance(corpo, dict):
+        return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
+    try:
+        resultado = assinatura_service.processar_notificacao_google(db, corpo)
+    except google_play_service.GoogleNaoConfigurado:
+        db.rollback()
+        logger.error("Webhook do Google sem configuração")
+        return JSONResponse(status_code=503, content={"error": MSG_NAO_CONFIGURADA})
+    except google_play_service.CompraInvalida as exc:
+        db.rollback()
+        logger.warning("Webhook do Google com corpo inválido: %s", exc)
+        return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
+    except google_play_service.GoogleIndisponivel:
+        # O Pub/Sub repete; o messageId não ficou gravado.
+        db.rollback()
+        logger.warning("Google indisponível no webhook; o Pub/Sub repete")
+        return JSONResponse(status_code=503, content={"error": MSG_APPLE_FORA})
+    except Exception:
+        db.rollback()
+        logger.exception("Webhook do Google falhou ao reconciliar")
+        return JSONResponse(status_code=500, content={"error": "Erro interno."})
+    logger.info("Webhook do Google: %s", resultado)
+    return JSONResponse(status_code=200, content={"ok": True})
+
+
+@router.post("/api/webhooks/google", include_in_schema=False)
+@limiter.limit("300/minute", key_func=get_real_ip)
+async def webhook_google(request: Request, db: Session = Depends(get_db)):
+    """Notificações em tempo real do Google Play (Pub/Sub por push).
+
+    Sem login: a autenticação é o token OIDC que o Pub/Sub manda no
+    `Authorization` (emissor do Google, `aud` e e-mail da conta de serviço).
+    """
+    try:
+        corpo = await request.json()
+    except ValueError:
+        corpo = None
+    return await run_in_threadpool(
+        _processar_google, db, request.headers.get("authorization"), corpo
+    )

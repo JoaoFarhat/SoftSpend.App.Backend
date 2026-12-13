@@ -1,12 +1,14 @@
-"""Leitura da fatura em PDF pelo Gemini (PDF nativo, sem rasterizar).
+"""Leitura da fatura em PDF pelo Claude (PDF nativo, sem rasterizar).
 
-Reusa a chave e o modelo do OCR (`ocr_service.GEMINI_API_KEY` /
-`GEMINI_MODEL_NAME`) mas tem cliente próprio: a fatura precisa de timeout de
-60 s (o do comprovante é 12 s) e `MAX_OUTPUT_TOKENS` de 16.384 (o do
-comprovante é 256). A saída da IA é tratada como não confiável — a validação
-fica em `fatura_arquivo_service.montar_fatura_lida`.
+`docs/leitura-por-claude.md` §2. Usa a mesma chave e o mesmo modelo do
+comprovante (`services/claude_client.py`) mas tem cliente próprio: a fatura
+precisa de timeout de 60 s (o do comprovante é 12 s) e `MAX_OUTPUT_TOKENS` de
+16.384 (o do comprovante é 1.024). O PDF vai como bloco `document` base64,
+antes do texto. A saída da IA é tratada como não confiável — a validação fica
+em `fatura_arquivo_service.montar_fatura_lida`.
 """
 
+import base64
 import json
 import logging
 import re
@@ -15,39 +17,26 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel
 
 from enums.categoria_enum import Categoria
-from services import ocr_service
+from services import claude_client
 from services.fatura_arquivo_service import CompraBruta, ErroFatura, FaturaBruta
 
 logger = logging.getLogger(__name__)
 
-GEMINI_MODEL_NAME = ocr_service.GEMINI_MODEL_NAME
-
 MAX_OUTPUT_TOKENS = 16384
-TIMEOUT_MS = 60000
+TIMEOUT_SEGUNDOS = 60
 
-_client = (
-    genai.Client(
-        api_key=ocr_service.GEMINI_API_KEY,
-        http_options=types.HttpOptions(
-            timeout=TIMEOUT_MS,
-            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5),
-        ),
-    )
-    if ocr_service.GEMINI_API_KEY
-    else None
-)
+INDISPONIVEL = "Leitura por IA indisponível agora; envie a fatura em OFX ou CSV"
+
+_client = claude_client.criar_cliente(TIMEOUT_SEGUNDOS)
 
 
 class ErroFaturaSemResposta(ErroFatura):
-    """O Gemini não respondeu (sem chave, rede, timeout ou 5xx): a cota é devolvida.
-
-    Subclasse do `ErroFatura` que o endpoint já traduz hoje, então status e
-    mensagem não mudam — o que muda é a vaga do dia voltar.
+    """A leitura não aconteceu por um motivo que não é a resposta do Claude
+    (sem chave, sem crédito, chave inválida, 429, fora do ar, rede): a cota
+    do dia é devolvida e a rota responde 503 — OFX e CSV seguem funcionando.
     """
 
 
@@ -102,31 +91,59 @@ Responda apenas o JSON do schema.
 """
 
 
-def _thinking_minimo() -> types.ThinkingConfig:
-    if GEMINI_MODEL_NAME.startswith("gemini-2"):
-        return types.ThinkingConfig(thinking_budget=0)
-    return types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
+def _ou_nulo(tipo: str) -> dict:
+    return {"anyOf": [{"type": tipo}, {"type": "null"}]}
 
 
-def _montar_config(thinking_minimo: bool) -> types.GenerateContentConfig:
-    return types.GenerateContentConfig(
-        system_instruction=PROMPT,
-        temperature=0.0,
-        response_mime_type="application/json",
-        response_schema=FaturaExtraida,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
-        thinking_config=_thinking_minimo() if thinking_minimo else None,
-    )
-
-
-def _cortou_por_tokens(response) -> bool:
-    candidates = getattr(response, "candidates", None) or []
-    for candidate in candidates:
-        finish = getattr(candidate, "finish_reason", None)
-        nome = getattr(finish, "value", None) or getattr(finish, "name", None) or str(finish)
-        if nome == "MAX_TOKENS":
-            return True
-    return False
+# Esquema da saída estruturada, escrito à mão para caber nas regras do
+# `output_config.format` (todo objeto com `additionalProperties: false`).
+# Os campos opcionais do `FaturaExtraida` aparecem como "valor ou null".
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "emissor": _ou_nulo("string"),
+        "final_cartao": _ou_nulo("string"),
+        "fechamento": _ou_nulo("string"),
+        "vencimento": _ou_nulo("string"),
+        "total_fatura": _ou_nulo("number"),
+        "compras": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "data": _ou_nulo("string"),
+                    "descricao": _ou_nulo("string"),
+                    "valor": _ou_nulo("number"),
+                    "parcela_atual": _ou_nulo("integer"),
+                    "parcela_total": _ou_nulo("integer"),
+                    "tipo": {"type": "string", "enum": ["COMPRA", "ESTORNO", "ENCARGO"]},
+                    "categoria": {"type": "string", "enum": [c.value for c in Categoria]},
+                    "valor_original": _ou_nulo("string"),
+                },
+                "required": [
+                    "data",
+                    "descricao",
+                    "valor",
+                    "parcela_atual",
+                    "parcela_total",
+                    "tipo",
+                    "categoria",
+                    "valor_original",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "emissor",
+        "final_cartao",
+        "fechamento",
+        "vencimento",
+        "total_fatura",
+        "compras",
+    ],
+    "additionalProperties": False,
+}
 
 
 def _data(valor) -> date | None:
@@ -199,49 +216,62 @@ def _converter(dados: FaturaExtraida) -> FaturaBruta:
 
 
 def ler_fatura_pdf(pdf_bytes: bytes) -> FaturaBruta:
-    """Manda o PDF ao Gemini e devolve a fatura bruta (sem validar)."""
+    """Manda o PDF ao Claude e devolve a fatura bruta (sem validar)."""
     if _client is None:
-        raise ErroFaturaSemResposta(503, "Leitura por IA indisponível (GEMINI_API_KEY não configurada)")
+        logger.error("ANTHROPIC_API_KEY nao configurada")
+        raise ErroFaturaSemResposta(503, INDISPONIVEL)
 
-    pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
+    conteudo = [
+        {
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": base64.standard_b64encode(pdf_bytes).decode("ascii"),
+            },
+        },
+        {"type": "text", "text": "Leia esta fatura."},
+    ]
 
     inicio = time.perf_counter()
-    response = ocr_service.gerar_conteudo(
-        _client,
-        GEMINI_MODEL_NAME,
-        pdf_part,
-        _montar_config,
-        lambda: ErroFaturaSemResposta(500, "Erro ao processar a fatura"),
-    )
+    try:
+        resposta = claude_client.ler_json(
+            _client,
+            system=PROMPT,
+            conteudo=conteudo,
+            schema=SCHEMA,
+            max_tokens=MAX_OUTPUT_TOKENS,
+        )
+    except claude_client.ClaudeSemResposta:
+        raise ErroFaturaSemResposta(503, INDISPONIVEL) from None
     duracao = time.perf_counter() - inicio
 
-    if _cortou_por_tokens(response):
+    if resposta.stop_reason == "max_tokens":
         raise ErroFatura(422, "Fatura grande demais; envie em OFX ou CSV")
+    if resposta.stop_reason == "refusal":
+        logger.warning("Fatura recusada pelo modelo")
+        raise ErroFatura(422, "Não foi possível ler esta fatura; envie em OFX ou CSV")
+    if not resposta.texto:
+        raise ErroFatura(422, "Modelo não retornou dados estruturados")
+    try:
+        dados = FaturaExtraida(**json.loads(resposta.texto))
+    except Exception as erro:
+        logger.warning(
+            "Falha ao interpretar a fatura devolvida pela IA: %s",
+            type(erro).__name__,
+        )
+        raise ErroFatura(
+            422, "Não foi possível ler esta fatura; envie em OFX ou CSV"
+        )
 
-    dados = response.parsed
-    if dados is None:
-        if not response.text:
-            raise ErroFatura(422, "Modelo não retornou dados estruturados")
-        try:
-            dados = FaturaExtraida(**json.loads(response.text))
-        except Exception as erro:
-            logger.warning(
-                "Falha ao interpretar a fatura devolvida pela IA: %s",
-                type(erro).__name__,
-            )
-            raise ErroFatura(
-                422, "Não foi possível ler esta fatura; envie em OFX ou CSV"
-            )
-
-    usage = getattr(response, "usage_metadata", None)
     logger.info(
         "Fatura lida pela IA %s: %.0fKB | %.2fs | %d compras | tokens entrada=%s saida=%s",
-        GEMINI_MODEL_NAME,
+        claude_client.MODELO,
         len(pdf_bytes) / 1024,
         duracao,
         len(dados.compras),
-        getattr(usage, "prompt_token_count", None),
-        getattr(usage, "candidates_token_count", None),
+        resposta.tokens_entrada,
+        resposta.tokens_saida,
     )
 
     return _converter(dados)

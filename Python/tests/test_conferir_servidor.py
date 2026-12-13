@@ -6,6 +6,7 @@ e `certificados_apple/` com um `.cer`, para o head do Alembic e os
 certificados dependerem só do teste.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -29,15 +30,19 @@ INICIO_SERVICO = 1_900_000_000
 SEGREDO_ACCESS = "access-SEGREDO-sentinel-0123456789abcdef"
 SEGREDO_REFRESH = "refresh-SEGREDO-sentinel-0123456789abcde"
 SEGREDO_APPLE = "apple-SEGREDO-sentinel-0123456789abcdefgh"
+SEGREDO_GOOGLE = "google-SEGREDO-sentinel-0123456789abcdefgh"
+EMAIL_GOOGLE = "conta-SEGREDO-google@example.com"
+AUDIENCIA_PUBSUB = "https://pubsub-SEGREDO.example.com/webhook"
+EMAIL_PUBSUB = "pubsub-SEGREDO@example.com"
 ARN_SNS = "arn:aws:sns:sa-east-1:123456789012:softspend-alertas"
 
 
-def _ambiente_ok() -> dict:
+def _ambiente_ok(credenciais_google: Path) -> dict:
     return {
         "SECRET_KEY": SEGREDO_ACCESS,
         "REFRESH_TOKEN_SECRET_KEY": SEGREDO_REFRESH,
         "S3_BUCKET": "softspend-comprovantes",
-        "GEMINI_API_KEY": "gemini-chave",
+        "ANTHROPIC_API_KEY": "sk-ant-chave-de-teste",
         "EMAIL_REMETENTE": "SoftSpend <nao-responda@softspend.com.br>",
         "SES_REGION": "sa-east-1",
         "APPLE_BUNDLE_ID": "br.com.softspend.app",
@@ -45,6 +50,9 @@ def _ambiente_ok() -> dict:
         "APPLE_ISSUER_ID": "issuer-id",
         "APPLE_KEY_ID": "key-id",
         "APPLE_PRIVATE_KEY": SEGREDO_APPLE,
+        "GOOGLE_PLAY_CREDENCIAIS": str(credenciais_google),
+        "GOOGLE_PUBSUB_AUDIENCE": AUDIENCIA_PUBSUB,
+        "GOOGLE_PUBSUB_EMAIL": EMAIL_PUBSUB,
         "BILLING_ENFORCEMENT": "on",
         "ACESSO_LIBERADO_USUARIOS": USER_DEMO,
         "TRUST_PROXY": "true",
@@ -80,6 +88,17 @@ def ambiente(tmp_path, monkeypatch):
     (pasta / "certificados_apple").mkdir()
     (pasta / "certificados_apple" / "raiz.cer").write_bytes(b"certificado")
     (pasta / ".env").write_text("SECRET_KEY=x\n", encoding="utf-8")
+    credenciais_google = tmp_path / "google-play.json"
+    credenciais_google.write_text(
+        json.dumps(
+            {"client_email": EMAIL_GOOGLE, "private_key": SEGREDO_GOOGLE}
+        ),
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        monkeypatch.setattr(cs, "_permissao_arquivo", lambda arquivo: 0o600)
+    else:
+        credenciais_google.chmod(0o600)
 
     engine = create_engine(f"sqlite:///{tmp_path}/servidor.db")
     Base.metadata.create_all(engine)
@@ -100,7 +119,12 @@ def ambiente(tmp_path, monkeypatch):
     session.commit()
 
     try:
-        yield {"session": session, "pasta": pasta, "env": _ambiente_ok()}
+        yield {
+            "session": session,
+            "pasta": pasta,
+            "env": _ambiente_ok(credenciais_google),
+            "credenciais_google": credenciais_google,
+        }
     finally:
         session.close()
         engine.dispose()
@@ -139,7 +163,7 @@ def test_sem_apple_key_id_sai_1_e_linha_diz_falta(ambiente, capsys):
 
 @pytest.mark.parametrize(
     "ausentes",
-    [("S3_BUCKET",), ("GEMINI_API_KEY",), ("S3_BUCKET", "GEMINI_API_KEY")],
+    [("S3_BUCKET",), ("ANTHROPIC_API_KEY",), ("S3_BUCKET", "ANTHROPIC_API_KEY")],
 )
 def test_integracoes_ausentes_dao_falta(ambiente, capsys, ausentes):
     env = dict(ambiente["env"])
@@ -267,7 +291,16 @@ def test_segredos_nao_aparecem_na_saida(ambiente, capsys):
         ACESSO_LIBERADO_USUARIOS="id-que-nao-existe",
     ) == 1
     capturado = capsys.readouterr()
-    for segredo in (SEGREDO_ACCESS, SEGREDO_REFRESH, SEGREDO_APPLE, ARN_SNS):
+    for segredo in (
+        SEGREDO_ACCESS,
+        SEGREDO_REFRESH,
+        SEGREDO_APPLE,
+        SEGREDO_GOOGLE,
+        EMAIL_GOOGLE,
+        AUDIENCIA_PUBSUB,
+        EMAIL_PUBSUB,
+        ARN_SNS,
+    ):
         assert segredo not in capturado.out
         assert segredo not in capturado.err
 
@@ -287,6 +320,105 @@ def test_apple_private_key_path_legivel(ambiente, capsys, tmp_path):
         ambiente=env, sessao=ambiente["session"], pasta=ambiente["pasta"]
     ) == 1
     assert "APPLE_PRIVATE_KEY_PATH ilegível" in _linhas(capsys)
+
+
+def test_google_configurado_da_ok(ambiente, capsys):
+    assert _rodar(ambiente) == 0
+    assert any(
+        l.startswith("OK Google Play")
+        for l in _linhas(capsys).splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    "variavel",
+    [
+        "GOOGLE_PLAY_CREDENCIAIS",
+        "GOOGLE_PUBSUB_AUDIENCE",
+        "GOOGLE_PUBSUB_EMAIL",
+    ],
+)
+@pytest.mark.parametrize("vazio", [None, "", "   "])
+def test_google_variavel_ausente_da_falta(ambiente, capsys, variavel, vazio):
+    env = dict(ambiente["env"])
+    if vazio is None:
+        del env[variavel]
+    else:
+        env[variavel] = vazio
+    assert cs.main(
+        ambiente=env, sessao=ambiente["session"], pasta=ambiente["pasta"]
+    ) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert "Google Play" in falta[0]
+    assert variavel in falta[0]
+
+
+def test_google_arquivo_inexistente_da_falta(ambiente, capsys, tmp_path):
+    assert _rodar(
+        ambiente,
+        GOOGLE_PLAY_CREDENCIAIS=str(tmp_path / "nao-existe.json"),
+    ) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert "Google Play" in falta[0]
+    assert "arquivo" in falta[0]
+    assert "não existe" in falta[0]
+
+
+def test_google_permissao_644_da_falta(ambiente, capsys, monkeypatch):
+    if os.name == "nt":
+        monkeypatch.setattr(cs, "_permissao_arquivo", lambda arquivo: 0o644)
+    else:
+        ambiente["credenciais_google"].chmod(0o644)
+    assert _rodar(ambiente) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert "permissão 644" in falta[0]
+    assert "600" in falta[0]
+
+
+def test_google_json_sem_client_email_da_falta(ambiente, capsys):
+    ambiente["credenciais_google"].write_text(
+        json.dumps({"private_key": SEGREDO_GOOGLE}), encoding="utf-8"
+    )
+    assert _rodar(ambiente) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert "client_email" in falta[0]
+    assert SEGREDO_GOOGLE not in falta[0]
+
+
+def test_google_arquivo_nao_json_da_falta(ambiente, capsys):
+    ambiente["credenciais_google"].write_text(
+        '{"client_email": ', encoding="utf-8"
+    )
+    assert _rodar(ambiente) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert "não é JSON válido" in falta[0]
+
+
+def test_conteudo_das_credenciais_google_nao_aparece_na_saida(
+    ambiente, capsys
+):
+    assert _rodar(ambiente) == 0
+    ambiente["credenciais_google"].write_text(
+        json.dumps(
+            {"private_key": SEGREDO_GOOGLE, "contato": EMAIL_GOOGLE}
+        ),
+        encoding="utf-8",
+    )
+    assert _rodar(ambiente) == 1
+    capturado = capsys.readouterr()
+    for valor in (
+        SEGREDO_GOOGLE,
+        EMAIL_GOOGLE,
+        AUDIENCIA_PUBSUB,
+        EMAIL_PUBSUB,
+    ):
+        assert valor not in capturado.out
+        assert valor not in capturado.err
 
 
 def test_segredos_curtos_ou_iguais_dao_falta(ambiente, capsys):

@@ -1,7 +1,5 @@
-import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,18 +25,10 @@ from middlewares import (
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
-from services import ocr_service
 from services import comprovante_cleanup
 
 setup_logging()
 logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    tarefa = asyncio.create_task(asyncio.to_thread(ocr_service.aquecer))
-    yield
-    tarefa.cancel()
 
 
 DOCS_ENABLED = os.getenv("DOCS_ENABLED", "false").lower() == "true"
@@ -47,7 +37,6 @@ OPEN_FINANCE_ENABLED = (
 )
 
 app = FastAPI(
-    lifespan=lifespan,
     docs_url="/docs" if DOCS_ENABLED else None,
     redoc_url="/redoc" if DOCS_ENABLED else None,
     openapi_url="/openapi.json" if DOCS_ENABLED else None,

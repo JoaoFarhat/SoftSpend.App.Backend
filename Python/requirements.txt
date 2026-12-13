@@ -9,7 +9,9 @@ argon2-cffi>=23.1,<24
 pyjwt>=2.8,<3
 alembic>=1.13,<2.0
 pymysql>=1.1,<2.0
-google-genai>=1.0,<2.0
+# SDK oficial da Anthropic: leitura de comprovante e fatura pelo Claude
+# (docs/leitura-por-claude.md §2; só services/claude_client.py importa).
+anthropic>=2.20,<3.0
 python-multipart>=0.0.9,<0.1
 filetype>=1.2,<2.0
 Pillow>=11.0,<12.0

@@ -138,7 +138,7 @@ def _decodificar_texto(conteudo: bytes) -> str | None:
 
 def desproteger_pdf(conteudo: bytes, senha: str | None) -> bytes:
     """Abre o PDF (com senha, se preciso), confere o limite de páginas e
-    devolve os bytes sem proteção para enviar ao Gemini."""
+    devolve os bytes sem proteção para enviar ao Claude."""
     import pypdfium2 as pdfium
 
     # O pypdfium2 não é seguro entre threads e isto roda no threadpool do

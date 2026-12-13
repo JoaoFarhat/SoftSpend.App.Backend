@@ -3,12 +3,13 @@
 Contador em memória por (usuário, tipo, data UTC), protegido por
 `threading.Lock`: o uvicorn roda num processo só e reiniciar zera a
 contagem — aceito por enquanto (o slowapi continua limitando por minuto e
-por IP). Cobre só as rotas que chamam o Gemini: `POST /gastos/extrair`
+por IP). Cobre só as rotas que chamam o Claude: `POST /gastos/extrair`
 (tipo `comprovante`) e `POST /api/faturas/ler` com PDF (tipo `fatura`; OFX
 e CSV não passam por IA e não contam).
 
-`devolver` desfaz uma contagem quando a chamada ao Gemini não teve resposta
-(fora do ar, sem chave): a vaga do dia só fica gasta quando a IA respondeu.
+`devolver` desfaz uma contagem quando a leitura não aconteceu (sem chave,
+sem crédito, chave inválida, 429, fora do ar, rede): a vaga do dia só fica
+gasta quando a IA respondeu.
 """
 
 import os

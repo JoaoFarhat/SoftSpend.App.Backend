@@ -155,8 +155,42 @@ def test_migrations_num_mysql_de_verdade(mysql):
                     "VALUES ('sem-data', 1, NULL)"
                 )
             )
+        # Assinatura de antes da fase 7 (só Apple): sem `loja` nem `google_*`.
+        conexao.execute(
+            text(
+                "INSERT INTO assinaturas (user_id, app_account_token, status, "
+                "atualizado_em) VALUES ('user-m', 'token-m', 'active', "
+                "'2026-12-01 00:00:00')"
+            )
+        )
 
     command.upgrade(config, "head")
+
+    # d3f7b1c5e9a2: a linha antiga fica "apple", sem compra do Google.
+    with mysql.connect() as conexao:
+        loja, google_status = conexao.execute(
+            text(
+                "SELECT loja, google_status FROM assinaturas "
+                "WHERE user_id = 'user-m'"
+            )
+        ).one()
+    assert (loja, google_status) == ("apple", "none")
+    indices = {i["name"]: i for i in inspect(mysql).get_indexes("assinaturas")}
+    assert indices["uix_assinatura_google_purchase_token"]["unique"]
+    assert "google_notificacoes" in inspect(mysql).get_table_names()
+
+    # Desce só a fase 7 e sobe de novo: a linha da Apple sobrevive.
+    command.downgrade(config, "c1e5a7b3d9f2")
+    colunas_assinatura = {
+        coluna["name"] for coluna in inspect(mysql).get_columns("assinaturas")
+    }
+    assert "loja" not in colunas_assinatura
+    assert "google_notificacoes" not in inspect(mysql).get_table_names()
+    command.upgrade(config, "head")
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT status FROM assinaturas WHERE user_id = 'user-m'")
+        ).scalar() == "active"
 
     # O corte da heurística (hora UTC >= 11) fica entre h10 e h11.
     esperado = {
