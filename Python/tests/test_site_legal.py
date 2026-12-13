@@ -36,6 +36,12 @@ def test_pagina_sem_campo_por_preencher(pagina):
     assert CAMPO_PENDENTE.search(html) is None
 
 
+def test_privacidade_cita_anthropic_na_leitura_por_ia():
+    html = (SITE / "privacidade.html").read_text(encoding="utf-8")
+    assert "Anthropic (modelo de IA Claude)" in html
+    assert "apagados em até 30 dias" in html
+
+
 def test_nginx_serve_as_tres_paginas():
     conf = NGINX_CONF.read_text(encoding="utf-8")
     for pagina in PAGINAS:

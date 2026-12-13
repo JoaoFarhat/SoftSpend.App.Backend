@@ -38,23 +38,23 @@ loja…) ficou no original. A linha que toca o servidor:
 
 | Item | Estado hoje | O que falta |
 |---|---|---|
-| **Conta de demonstração para a revisão** | Não existe. `DemoInicio.swift` é só `#if DEBUG` e não vai para a loja | Criar uma conta na **produção** com ciclos e gastos de exemplo (script de seed), com assinatura liberada (`BILLING_ENFORCEMENT=off` ou concessão manual) e senha só nas "Notas para a revisão". O servidor precisa estar no ar e com a chave do Gemini durante a revisão |
+| **Conta de demonstração para a revisão** | Não existe. `DemoInicio.swift` é só `#if DEBUG` e não vai para a loja | Criar uma conta na **produção** com ciclos e gastos de exemplo (script de seed), com assinatura liberada (`BILLING_ENFORCEMENT=off` ou concessão manual) e senha só nas "Notas para a revisão". O servidor precisa estar no ar e com a `ANTHROPIC_API_KEY` durante a revisão |
 
-### 2.1 Gemini no plano pago (comprovantes de clientes)
+### 2.1 Leitura por IA com a Anthropic (comprovantes de clientes)
 
-**O risco.** A `GEMINI_API_KEY` do servidor (`Python/services/ocr_service.py`) é uma chave comum da API do Gemini. Se o projeto do Google dessa chave **não tem faturamento ligado**, ela está no **plano gratuito**, e nele os termos do Google permitem usar o que é enviado (as fotos das notas e o texto lido) para **melhorar os modelos** e permitem revisão humana. Isso é aceitável para teste, **não** para um app pago com comprovantes de clientes. Do **lado de fora** não dá para saber qual é o plano da chave; o código só lê a variável.
+**A pendência G1 foi substituída pelo Claude e deixou de existir.** A primeira versão publicada usa a API da Anthropic para ler comprovantes e faturas (`docs/leitura-por-claude.md`); o risco antigo de uma chave gratuita usar comprovantes de clientes para treino não se aplica mais.
 
 **O que fazer.**
 
-- **Conferir (você):** em https://aistudio.google.com/apikey, ver o projeto da chave em uso na EC2 e se ele aparece como **plano pago** ou com **faturamento** ligado.
-- **Ligar o faturamento (você):** vincular uma conta de faturamento do Google Cloud ao projeto da chave (cartão de crédito). Não precisa trocar de modelo nem mexer no código.
-- **Configuração:** nada muda no código nem nas variáveis (`GEMINI_API_KEY`, `GEMINI_MODEL_NAME`). Só garantir que a chave em produção é a do **projeto com faturamento**; se for preciso criar outra, gerar a chave nesse projeto e trocá-la no `.env` da EC2 (`systemctl restart softspend`). A chave de teste e a de produção devem ser de projetos diferentes.
-- **Custo:** o §1.1 já usa o **preço do plano pago** (US$ 0,30 por milhão de tokens de entrada e US$ 2,50 por milhão de saída), ou seja, menos de 1 centavo de real por leitura; o plano gratuito não cobra, então o número não muda. Em vez disso, **o faturamento passa a ser real**: definir um orçamento e alerta de gasto no Google Cloud (por exemplo, R$ 50 por mês) para não ser surpreendido por abuso.
-- **Limite do plano gratuito:** além do uso dos dados, ele tem cota baixa de requisições por dia e por minuto; com usuários reais a leitura falharia. O plano pago também resolve isso.
+- **Criar a chave (você):** no Console da Anthropic, na organização ligada ao plano Max e **sem recarga automática**; colocar `ANTHROPIC_API_KEY` no `.env` da EC2 e rodar `systemctl restart softspend`. A chave nunca vai para o chat nem para o repositório.
+- **Crédito e alertas:** acompanhar o crédito mensal e ligar alertas de uso no Console (50% e 80%). Sem crédito, a API recusa: o comprovante cai na leitura do aparelho e a leitura da fatura em PDF fica indisponível; OFX e CSV seguem funcionando.
+- **Termos comerciais:** confirmar que o crédito do plano Max pode ser usado neste app em produção; se não puder, usar crédito pré-pago da API (a estimativa de custo continua valendo).
+- **Configuração:** os padrões `ANTHROPIC_MODEL_NAME=claude-haiku-5-5` e `CLAUDE_EFFORT=low` valem para a publicação; trocar o modelo ou o esforço é mudar a variável e reiniciar.
+- **Custo:** estimativa em `docs/leitura-por-claude.md` §3 — menos de 1 centavo de real por comprovante e centavos por fatura.
 
-**A Política de Privacidade precisa citar isso?** Sim, com o que for verdade nos termos vigentes do Google (o Claude confere no momento de escrever o rascunho): a imagem e o texto da nota são enviados à API do Gemini (Google), **no plano pago, sem uso para treinar os modelos do Google**, com a retenção que os termos do Google descreverem (por exemplo, para detecção de abuso), com envio ao exterior. Não prometer mais do que os termos do Google dizem. O texto da tela de consentimento (`ConsentimentoLeituraView`) deve dizer o mesmo.
+**A Política de Privacidade precisa citar isso?** Sim. A redação do site diz que a imagem e o texto da nota e da fatura são enviados à API da Anthropic; pelos termos da API, não são usados para treinar os modelos sem permissão e são apagados em até 30 dias, salvo apuração de uso proibido ou obrigação legal, com processamento fora do Brasil. O item está em `deploy/site/privacidade.html`; a tela de consentimento e as fichas das lojas precisam dizer o mesmo. Não prometer retenção menor do que os termos da Anthropic dizem, e conferir esses termos de novo no dia de publicar.
 
-**Tarefa:** **[Você]** G1 (fase 0 da §4, no original). Antes da loja.
+**Tarefa:** **[Você]** G1 **substituída pelo Claude**. Antes da loja restam criar a chave, confirmar os termos comerciais e o crédito, e revisar o texto jurídico.
 
 ## 3. Servidor em produção: a AWS de hoje serve?
 
@@ -68,7 +68,7 @@ loja…) ficou no original. A linha que toca o servidor:
 | **Notas (S3)** | Bucket com URL assinada de 1h | Apagar sem querer | Versionamento do bucket e regra de limpeza; chaves só em variável de ambiente |
 | **HTTPS** | nginx + certbot, `EnforceHTTPSMiddleware`, HSTS | Renovação do certificado falhar sem ninguém notar | Conferir `certbot renew` agendado e um alerta de vencimento. O app já recusa HTTP para `softspend.com.br` |
 | **Disponibilidade** | Uma instância, restart no deploy, `Restart=on-failure` | Queda sem ninguém saber | Alarme simples (CloudWatch ou monitor gratuito batendo em `/health`) avisando por e-mail; IP fixo (Elastic IP); disco e banco com alarme de espaço |
-| **Segredos** | `.env` na EC2, segredos do GitHub | Chave da Apple e do Gemini são dinheiro | Chaves novas só na produção, nunca as de teste; guardar a `.p8` da Apple com cuidado (download único) |
+| **Segredos** | `.env` na EC2, segredos do GitHub | Chave da Apple e da Anthropic são dinheiro | Chaves novas só na produção, nunca as de teste; guardar a `.p8` da Apple com cuidado (download único) |
 | **Limites** | `slowapi` por rota; `TRUST_PROXY` atrás do nginx | A IA é a rota que custa | Já limitada a 20 por minuto por IP; adicionar teto diário por usuário (barato de fazer, protege de abuso, mesmo que a leitura custe centavos) |
 | **Domínio** | `softspend.com.br` aponta para a API | O site de Termos e Privacidade precisa viver em algum lugar | Servir as duas páginas estáticas pelo próprio nginx (`/privacidade`, `/termos`, `/suporte`); sem custo extra |
 | **Dimensionamento** | Desconhecido | — | Conferir o uso de CPU e memória da EC2 e do MySQL com o `/health` e o CloudWatch; para algumas centenas de usuários o porte pequeno costuma bastar. Só subir de porte com dado |
@@ -98,7 +98,7 @@ Na EC2, dentro de `~/SoftSpend/Python`, como o usuário `ubuntu` (o mesmo do ser
 
 1. **Conferidor.** `python -m scripts.conferir_servidor`. Cada linha sai `OK` ou `FALTA` (nunca mostra segredo).
    - Neste ponto o único `FALTA` aceitável é "conta de demonstração" (ainda não criada). Qualquer outro: pare e resolva.
-   - Ele não confere: `APPLE_ACEITA_SANDBOX` (deve ser `true`), faturamento do Gemini (G1), nginx e páginas legais abrindo, nem se a Apple recebeu 200 no webhook. Esses itens estão em "Antes do dia" e em `docs/roteiro-envio.md`.
+   - Ele não confere: `APPLE_ACEITA_SANDBOX` (deve ser `true`), a validade e o crédito da `ANTHROPIC_API_KEY`, nginx e páginas legais abrindo, nem se a Apple recebeu 200 no webhook. Esses itens estão em "Antes do dia" e em `docs/roteiro-envio.md`.
 2. **Conta de demonstração.** `DEMO_SENHA='...' python -m scripts.criar_conta_demo --email demo@softspend.com.br` imprime o `users.id`.
    - Pôr o id em `ACESSO_LIBERADO_USUARIOS` no `.env` (vários ids separados por vírgula; maiúsculas não importam).
    - Reiniciar: `sudo systemctl restart softspend`. O systemd só lê o `.env` ao iniciar; sem o restart, o id não vale.

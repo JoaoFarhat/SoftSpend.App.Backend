@@ -141,7 +141,7 @@ A tela fica atrás da linha de Perfil e também aparece uma vez como dica no pri
 
 ### 1.7 Privacidade, segurança e o que não muda
 
-- **Nada passa por servidor de terceiros e o servidor não muda** (nenhuma rota, migration ou variável). O gasto sobe pelo `SyncManager` e pelo `POST` de gasto que já existe. Não há Gemini aqui; não precisa de consentimento novo e a Política de Privacidade (`docs/publicacao.md` §2) só ganha uma linha: o app grava a compra que o Apple Pay informa ao Atalhos.
+- **Nada passa por servidor de terceiros e o servidor não muda** (nenhuma rota, migration ou variável). O gasto sobe pelo `SyncManager` e pelo `POST` de gasto que já existe. Não há IA aqui; não precisa de consentimento novo e a Política de Privacidade (`docs/publicacao.md` §2) só ganha uma linha: o app grava a compra que o Apple Pay informa ao Atalhos.
 - A fila de compras guarda estabelecimento e valor em arquivo local sem criptografia extra (os comprovantes têm AES, estes dados não são mais sensíveis do que os gastos, que ficam no SwiftData sem criptografia hoje). Não registra o número do cartão, que o Atalhos nem entrega.
 - A ação roda com o aparelho trancado: não loga valor nem estabelecimento (`os.Logger` com `privacy: .private`).
 - Sem mudança em `@Model`, **sem schema V2**.
@@ -228,7 +228,7 @@ O Open Finance desligado já tem a parte difícil da conciliação. **O que é d
 
 ### 2.4 Rotas novas (sempre registradas: não dependem de `OPEN_FINANCE_ENABLED` nem de `PLUGGY_*`)
 
-Um `controllers/fatura_controller.py` novo, incluído no `main.py` sem condição. `GET /api/features` **não muda** (`test_features.py` compara o dicionário inteiro); o app descobre a falta da chave do Gemini pelo `503`, como já acontece com o OCR.
+Um `controllers/fatura_controller.py` novo, incluído no `main.py` sem condição. `GET /api/features` **não muda** (`test_features.py` compara o dicionário inteiro); o app descobre a falta da chave da Anthropic pelo `503`, como já acontece com o OCR.
 
 | Rota | O que faz |
 | --- | --- |
@@ -260,11 +260,11 @@ FaturaLida {
 
 ### 2.5 Leitura pela IA e conciliação
 
-**Leitura (`services/fatura_ia_service.py`, novo; `ocr_service.py` quase intacto).** Usa o mesmo cliente Gemini e o mesmo modelo (`GEMINI_MODEL_NAME`, `GEMINI_API_KEY`; sem a chave, `503`). Diferenças em relação ao comprovante:
+**Leitura (`services/fatura_ia_service.py`).** Usa o cliente Claude de `services/claude_client.py`, a mesma chave e o mesmo modelo do comprovante (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL_NAME`; sem a chave, `503`). Diferenças em relação ao comprovante:
 
-- O **PDF vai nativo** (`Part.from_bytes(..., mime_type="application/pdf")`), sem rasterizar: o Gemini lê a camada de texto e as tabelas melhor que uma foto.
-- Saída estruturada (`response_schema`) com lista de compras; `MAX_OUTPUT_TOKENS` próprio de **16.384** (o de 256 é do comprovante) e **teto de 200 compras**. Se a resposta cortar (`MAX_TOKENS`), `422` "fatura grande demais; envie em OFX ou CSV".
-- **Timeout próprio de 60 s** por requisição (o cliente atual tem 12 s, curto demais para uma fatura). O app espera até 300 s (o `timeoutIntervalForResource` da `uploadSession`).
+- O **PDF vai nativo** (bloco `document` base64 `application/pdf`), sem rasterizar: o Claude lê a camada de texto e as tabelas melhor que uma foto.
+- Saída estruturada (`output_config.format`) com lista de compras; `MAX_OUTPUT_TOKENS` próprio de **16.384** (o de 1.024 é do comprovante) e **teto de 200 compras**. Se a resposta cortar (`max_tokens`), `422` "fatura grande demais; envie em OFX ou CSV".
+- **Timeout próprio de 60 s** por requisição (o cliente do comprovante tem 12 s, curto demais para uma fatura). O app espera até 300 s (o `timeoutIntervalForResource` da `uploadSession`).
 - Prompt: ignore nome, endereço, CPF, limite e propaganda; devolva só compras, estornos e encargos (IOF, juros, anuidade); **não** devolva "pagamento recebido" nem saldo anterior; data completa (o ano é deduzido pelo vencimento); parcela em campos próprios; compra em moeda estrangeira com o valor **em reais cobrado na fatura** e o original em `valor_original`; categoria pelo mesmo enum do comprovante.
 
 **A IA é tratada como não confiável (o servidor valida, não confia):**
@@ -296,7 +296,7 @@ Hoje as tabelas exigem Pluggy (`conexao_id NOT NULL`). Uma migration nova, `f2c4
 
 ### 2.7 OFX e CSV (sem IA, sem custo)
 
-- **OFX** (`<STMTTRN>`: `TRNTYPE`, `DTPOSTED`, `TRNAMT`, `MEMO`/`NAME`, `FITID`): lido por regex em `services/fatura_arquivo_service.py`, sem biblioteca nova. O sinal de `TRNAMT` varia por banco: normaliza para compra positiva usando `TRNTYPE` (DEBIT/CREDIT) e, sem ele, o sinal da maioria; "pagamento recebido" sai da lista. Exato, rápido e **não envia nada ao Gemini** (o aviso da §2.8 diz isso).
+- **OFX** (`<STMTTRN>`: `TRNTYPE`, `DTPOSTED`, `TRNAMT`, `MEMO`/`NAME`, `FITID`): lido por regex em `services/fatura_arquivo_service.py`, sem biblioteca nova. O sinal de `TRNAMT` varia por banco: normaliza para compra positiva usando `TRNTYPE` (DEBIT/CREDIT) e, sem ele, o sinal da maioria; "pagamento recebido" sai da lista. Exato, rápido e **não envia nada à IA** (o aviso da §2.8 diz isso).
 - **CSV:** só quando o cabeçalho tem colunas reconhecíveis de data, descrição e valor (ex.: `date,category,title,amount`; `Data;Descrição;Valor`), separador `,` ou `;`, decimal com vírgula ou ponto. Formato desconhecido: `422` "Formato não reconhecido; envie o PDF". Também sem IA.
 - Ambos passam pela mesma validação e prévia. O `total_fatura` do OFX vem de `LEDGERBAL`; o do CSV não vem, então `soma_confere` fica `null`.
 
@@ -306,32 +306,32 @@ Hoje as tabelas exigem Pluggy (`conexao_id NOT NULL`). Uma migration nova, `f2c4
 - **Ajuste necessário:** o texto atual fala em "foto do comprovante". Passa a dizer "foto ou arquivo (comprovante ou fatura)". Quem já respondeu "sim" aceitou só comprovante, e a fatura tem mais dado pessoal; por isso, **além do interruptor**, a primeira importação mostra um aviso de uma tela, com **Continuar** e **Agora não**, guardado em `Consentimento.avisoFatura`:
   - **Texto final do aviso (F2, decidido em 13/11):**
     - Título: "Antes de importar sua fatura"
-    - Corpo: "Para ler os gastos, o SoftSpend envia o PDF da fatura a um serviço de inteligência artificial (Google Gemini), que devolve a lista de compras. A fatura pode ter seu nome, endereço e os 4 últimos números do cartão. O arquivo não fica guardado no SoftSpend: só as compras que você confirmar. Arquivos OFX e CSV são lidos pelo nosso servidor e não vão para a IA."
+    - Corpo: "Para ler os gastos, o SoftSpend envia o PDF da fatura a um serviço de inteligência artificial, o Claude (Anthropic), que devolve a lista de compras. A fatura pode ter seu nome, endereço e os 4 últimos números do cartão. O arquivo não fica guardado no SoftSpend: só as compras que você confirmar. Arquivos OFX e CSV são lidos pelo nosso servidor e não vão para a IA."
     - Botões: **Continuar** (segue para escolher o arquivo) e **Agora não** (volta sem enviar nada e sem marcar o aviso como visto, então ele reaparece na próxima vez).
   - É informativo, não um segundo interruptor. Aparece uma vez, antes do primeiro envio de PDF, depois de `Consentimento.leituraAutomatica` estar ligado; "Continuar" grava `Consentimento.avisoFatura`. Para OFX e CSV não há aviso, pois nada vai a terceiros.
-  - Se a Política de Privacidade ou o plano do Gemini (G1) mudarem o que é dito sobre retenção, este texto e a ficha da App Store mudam juntos. Não prometer "o Google não guarda" enquanto o G1 não estiver resolvido.
-- **A chave do Gemini no plano pago (G1) é pré-requisito para qualquer pessoa de fora usar isto.** A fatura é mais sensível que um comprovante; no plano gratuito o Google pode usar o conteúdo para melhorar os modelos (`docs/publicacao.md` §2.1). Pode-se desenvolver e testar antes; **não liberar ao público** sem G1.
+  - Se a Política de Privacidade ou os termos da Anthropic mudarem o que é dito sobre retenção, este texto e a ficha da App Store mudam juntos. Não prometer retenção menor do que "apagado em até 30 dias": conteúdo sinalizado por uso proibido ou exigência legal pode ficar guardado por mais tempo.
+- **A `ANTHROPIC_API_KEY` com crédito é pré-requisito para qualquer pessoa de fora usar isto.** A fatura é mais sensível que um comprovante. Pode-se desenvolver e testar antes; **não liberar ao público** sem a chave em produção e sem a revisão do texto jurídico.
 - **O servidor não registra** conteúdo da fatura, descrições nem valores em log (só tamanho, páginas, número de compras, tempo e tokens). Nunca loga a senha do PDF.
 - **O que muda na Política de Privacidade** (`docs/publicacao.md` §2; rascunho do Claude, revisão no U8):
-  1. Citar a fatura do cartão como mais um documento enviado à leitura por IA (Google Gemini, plano pago, envio ao exterior), com o mesmo texto de retenção do Google que a §2.1 pede.
+  1. Citar a fatura do cartão como mais um documento enviado à leitura por IA (Claude, da Anthropic, envio ao exterior), com a retenção de até 30 dias e as exceções dos termos da Anthropic.
   2. Dizer que o arquivo **não é guardado**, que pode conter nome, endereço e final do cartão, e que só as compras confirmadas e o final do cartão (4 dígitos) são gravados.
   3. Prazo e exclusão: as compras importadas ficam até a pessoa apagar a fatura ou excluir a conta.
   4. OFX e CSV são lidos no nosso servidor, sem terceiros.
   5. O app nunca pede a senha do banco nem acessa a conta no banco (diferente do Open Finance).
   - A tela de consentimento e a ficha de privacidade da App Store ("dados financeiros: compras") têm de dizer o mesmo.
 
-### 2.9 Custo do Gemini por fatura (estimativa)
+### 2.9 Custo do Claude por fatura (estimativa)
 
-Mesmos preços da `docs/publicacao.md` §1.1: `gemini-3.5-flash-lite`, US$ 0,30 por milhão de tokens de entrada e US$ 2,50 por milhão de saída; **R$ 5,50 por US$ 1**. Cada página de PDF vale ≈ 258 tokens.
+Preços do `claude-haiku-5-5` (`docs/leitura-por-claude.md` §3): US$ 0,10 por milhão de tokens de entrada e US$ 0,50 por milhão de saída; **R$ 5,50 por US$ 1**. Com `CLAUDE_EFFORT=low`, cada página de PDF vale ≈ 1.500 a 3.000 tokens de entrada.
 
 | Caso | Entrada | Saída | Custo |
 | --- | --- | --- | --- |
-| Típica: 4 páginas, 40 compras | ≈ 1.600 | ≈ 3.000 | ≈ US$ 0,008 ≈ **R$ 0,05** |
-| Pesada: 10 páginas, 150 compras | ≈ 3.500 | ≈ 7.500 | ≈ US$ 0,020 ≈ **R$ 0,11** |
-| Teto: 20 páginas, 200 compras (corte em 16.384) | ≈ 6.000 | ≤ 16.384 | ≤ US$ 0,043 ≈ **R$ 0,24** |
+| Típica: 4 páginas, 40 compras | ≈ 8.000 | ≈ 3.000 | ≈ US$ 0,0023 ≈ **R$ 0,013** |
+| Pesada: 10 páginas, 150 compras | ≈ 25.000 | ≈ 11.000 | ≈ US$ 0,008 ≈ **R$ 0,04** |
+| Teto: 20 páginas, 200 compras (corte em 16.384) | ≈ 50.000 | ≤ 16.384 | ≤ US$ 0,013 ≈ **R$ 0,07** |
 
-- **≈ 5 a 10 centavos por fatura**, uns 5 a 10 comprovantes. Ainda barato (uma viagem usa 1 ou 2 faturas), mas **a saída é o que pesa**: por isso o teto de 200 compras e as 5 leituras por minuto. OFX e CSV custam zero.
-- São estimativas. A tarefa S1 **loga `usage_metadata`** (tokens de entrada e saída, sem conteúdo) para conferir nos primeiros usos reais.
+- **≈ 1 a 4 centavos por fatura** (até 7 centavos no teto). Ainda barato (uma viagem usa 1 ou 2 faturas), mas **a saída é o que pesa**: por isso o teto de 200 compras e as 5 leituras por minuto. OFX e CSV custam zero.
+- São estimativas. A tarefa S1 **loga os tokens de entrada e saída** (sem conteúdo) para conferir nos primeiros usos reais.
 - Se a assinatura (publicacao U2) bloqueia "ler comprovante com IA", a importação de fatura entra no mesmo bloqueio.
 
 ### 2.10 Fora do escopo
@@ -349,14 +349,14 @@ Ordem: **S1** (leitura) e depois **S2** (gravação e conciliação) no servidor
 **S1: leitura da fatura (servidor, sem gravar nada)** (complexa)
 
 - Arquivos: `Python/services/fatura_ia_service.py`, `Python/services/fatura_arquivo_service.py` (OFX, CSV e abrir PDF com senha), `Python/dtos/fatura.py`, `Python/controllers/fatura_controller.py` (só `POST /api/faturas/ler`, sem `ciclo_id`), `Python/main.py` (incluir o router **sem** `OPEN_FINANCE_ENABLED`).
-- Limites (§2.3), prompt, validações e `soma_confere` (§2.5), log de `usage_metadata` sem conteúdo.
-- Não tocar em `open_finance_*`, na migration nem em `ocr_service.py` (só importa dele o cliente e o modelo).
-- Testes, com o Gemini **substituído por um falso** (sem chamada real):
+- Limites (§2.3), prompt, validações e `soma_confere` (§2.5), log de tokens de entrada e saída sem conteúdo.
+- Não tocar em `open_finance_*`, na migration nem em `ocr_service.py` (os dois serviços usam `services/claude_client.py`).
+- Testes, com o Claude **substituído por um falso** (sem chamada real):
   - PDF válido devolve compras; PDF de 11 MB `413`; mais de 20 páginas rejeitado; arquivo de outro tipo `400`; imagem renomeada como PDF `400`.
   - PDF com senha: certa, errada (`422`) e ausente (`422`).
   - OFX com sinais invertidos; OFX com pagamento (sai da lista); CSV conhecido e desconhecido (`422`).
-  - Resposta cortada por `MAX_TOKENS` (`422`); data absurda ou valor `<= 0` descartados com aviso; `soma_confere` verdadeiro e falso.
-  - Sem `GEMINI_API_KEY`: PDF dá `503`, **OFX e CSV continuam funcionando**.
+  - Resposta cortada por `max_tokens` (`422`); data absurda ou valor `<= 0` descartados com aviso; `soma_confere` verdadeiro e falso.
+  - Sem `ANTHROPIC_API_KEY`: PDF dá `503`, **OFX e CSV continuam funcionando**.
   - `OPEN_FINANCE_ENABLED=false` e sem `PLUGGY_*`: a rota responde (não `404`), `/api/open-finance/cards` segue `404` e `/api/features` não muda.
   - Sem token `401`; nada é gravado (contagem das tabelas igual antes e depois; `storage_service` nunca chamado); o log não contém descrição nem valor.
 - Pronto quando `pytest -q` passa.
@@ -389,6 +389,6 @@ Ordem: **S1** (leitura) e depois **S2** (gravação e conciliação) no servidor
 
 ### 2.12 Perguntas para o usuário
 
-1. **A importação da fatura entra no bloqueio da assinatura**, junto com "ler comprovante com IA" (publicacao U2)? Recomendo que sim: é o uso com custo por vez (R$ 0,05 a R$ 0,11).
-2. **G1 (Gemini com faturamento) antes de qualquer pessoa de fora usar.** Pode ser feito e testado antes, mas não liberado.
+1. **A importação da fatura entra no bloqueio da assinatura**, junto com "ler comprovante com IA" (publicacao U2)? Recomendo que sim: é o uso com custo por vez (R$ 0,01 a R$ 0,07).
+2. **G1 foi substituída pelo Claude.** Antes de qualquer pessoa de fora usar, a `ANTHROPIC_API_KEY` precisa estar em produção com crédito e o texto jurídico revisado.
 3. O aviso extra da primeira importação (§2.8) ao lado do mesmo interruptor: concorda, ou prefere um interruptor separado "Ler fatura"?
