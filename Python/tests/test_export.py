@@ -13,7 +13,9 @@ Mesmo padrao de `test_core_api.py`: SQLite em `tmp_path` e
 `dependency_overrides` para `get_db` e `get_current_user_id`.
 """
 
+import csv
 import importlib
+import io
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -106,6 +108,24 @@ def _ciclo_dia_gasto(client, titulo_ciclo, titulo_gasto, valor_gasto="25.50"):
         },
     ).json()
     return ciclo, dia, gasto
+
+
+def _ciclo_dia_com_euro_e_reais(client):
+    ciclo, dia, gasto_reais = _ciclo_dia_gasto(client, "Lisboa", "Café", "10.00")
+    resposta = client.post(
+        f"/dias/{dia['id']}/gastos",
+        json={
+            "client_id": "gasto-eur",
+            "titulo": "Jantar",
+            "valor": "77.63",
+            "categoria": "ALIMENTACAO",
+            "moeda_original": "EUR",
+            "valor_original": "12.50",
+            "cotacao": "6.21",
+        },
+    )
+    assert resposta.status_code == 200, resposta.text
+    return ciclo, dia, gasto_reais, resposta.json()
 
 
 def test_gerar_pdf_com_titulo_contendo_menor_que():
@@ -245,6 +265,94 @@ def test_csv_escreve_dinheiro_com_virgula_decimal(ambiente):
     assert "1500.50" not in texto
     assert "Valor total;700,00" in texto
     assert "Diária;100,00" in texto
+
+
+def test_csv_inclui_moeda_valor_original_e_cotacao_no_fim(ambiente):
+    client = ambiente.como(USER_A)
+    ciclo, _, _, _ = _ciclo_dia_com_euro_e_reais(client)
+
+    response = client.get(
+        f"/ciclos/{ciclo['id']}/export", params={"formato": "csv"}
+    )
+
+    assert response.status_code == 200
+    texto = response.content.decode("utf-8-sig")
+    linhas = list(csv.reader(io.StringIO(texto), delimiter=";"))
+    cabecalho = next(linha for linha in linhas if linha[:1] == ["Data"])
+    assert cabecalho[-3:] == ["Moeda", "Valor original", "Cotação"]
+
+    reais = next(linha for linha in linhas if len(linha) > 2 and linha[2] == "Café")
+    euro = next(linha for linha in linhas if len(linha) > 2 and linha[2] == "Jantar")
+    assert reais[4] == "10,00"
+    assert reais[-3:] == ["", "", ""]
+    assert euro[4] == "77,63"
+    assert euro[-3:] == ["EUR", "12,50", "6,210000"]
+    assert ["Gasto total", "87,63"] in linhas
+
+
+def test_moeda_mantem_sinal_antes_do_cifrao():
+    from services import export_service
+
+    assert export_service._moeda(Decimal("-13.00")) == "-R$ 13,00"
+
+
+@pytest.mark.parametrize(
+    "cotacao,esperado",
+    [
+        ("6.210000", "6,21"),
+        ("6.123456", "6,123456"),
+        ("0.000500", "0,0005"),
+        ("6.000000", "6,00"),
+    ],
+)
+def test_texto_moeda_original_formata_cotacao_sem_perder_precisao(cotacao, esperado):
+    import models
+    from services import export_service
+
+    gasto = models.Gasto(
+        moeda_original="EUR",
+        valor_original=Decimal("12.50"),
+        cotacao=Decimal(cotacao),
+    )
+
+    assert export_service._texto_moeda_original(gasto) == f"€ 12,50 a {esperado}"
+
+
+def test_pdf_mostra_original_sob_o_valor_e_total_soma_so_valor(ambiente):
+    import pypdfium2 as pdfium
+    import models
+    from services import export_service
+    from services.pdfium_seguro import trava_pdfium
+
+    client = ambiente.como(USER_A)
+    ciclo, _, gasto_reais, gasto_euro = _ciclo_dia_com_euro_e_reais(client)
+
+    response = client.get(
+        f"/ciclos/{ciclo['id']}/export", params={"formato": "pdf"}
+    )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+
+    euro_db = ambiente.session.get(models.Gasto, gasto_euro["id"])
+    reais_db = ambiente.session.get(models.Gasto, gasto_reais["id"])
+    paragrafo = export_service._celula_valor(euro_db, export_service._estilos())
+    assert "R$ 77,63<br/>" in paragrafo.text
+    assert "€ 12,50 a 6,21" in paragrafo.text
+    assert export_service._texto_moeda_original(reais_db) is None
+
+    with trava_pdfium:
+        documento = pdfium.PdfDocument(response.content)
+        try:
+            texto = "".join(
+                documento[i].get_textpage().get_text_bounded()
+                for i in range(len(documento))
+            )
+        finally:
+            documento.close()
+
+    assert texto.count("R$ 87,63") >= 2
+    assert "R$ 22,50" not in texto
 
 
 @pytest.mark.parametrize(
