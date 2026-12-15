@@ -44,8 +44,12 @@ minuto** e **não** exige assinatura.
    `https://olinda.bcb.gov.br`, com timeout de 5 segundos e
    `follow_redirects=False`. O host não é configurável e redirecionamento
    não é seguido.
-4. Quando o boletim traz `tipoBoletim`, só o `"Fechamento PTAX"` é usado;
-   o campo lido é `cotacaoVenda`.
+4. Pela documentação do Olinda, `tipoBoletim` pode ser `"Abertura"`,
+   `"Intermediário"`, `"Fechamento Interbancário"` ou `"Fechamento"`; só
+   `"Fechamento"` é a PTAX. Como o recurso `CotacaoMoedaDia` também devolve
+   esse boletim como `"Fechamento PTAX"` em respostas atuais, o servidor
+   aceita os dois rótulos. `"Fechamento Interbancário"` nunca é usado. O
+   campo lido é `cotacaoVenda`.
 5. A resposta fica 1 hora em memória por moeda. Dentro dessa hora a rota
    nem chama o Olinda. Depois dela a rota tenta renovar; se o Banco Central
    falhar, a última guardada ainda serve de fallback. Reiniciar o processo

@@ -31,6 +31,7 @@ FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
 # Recurso `Moedas` da PTAX em 14/12/2026. Das moedas que o app aceita,
 # ficam de fora ARS, UYU, PYG, CLP, COP, MXN e CNY (`docs/cotacao.md`).
 MOEDAS_COM_PTAX = frozenset({"AUD", "CAD", "CHF", "EUR", "GBP", "JPY", "USD"})
+TIPOS_FECHAMENTO_PTAX = frozenset({"fechamento", "fechamento ptax"})
 
 ERRO_MOEDA_INVALIDA = "moeda_invalida"
 ERRO_COTACAO_INDISPONIVEL = "cotacao_indisponivel"
@@ -99,9 +100,10 @@ def _extrair_ptax_de_venda(boletins) -> Decimal | None:
     """Fechamento PTAX de uma lista de boletins, ou o último valor sem tipo.
 
     O Olinda devolve os boletins do dia em ordem (abertura, intermediários
-    e fechamento). Quando `tipoBoletim` existe, só o "Fechamento PTAX" é a
-    PTAX; uma resposta sem esse campo (o formato mínimo usado em testes)
-    vale pelo último boletim com `cotacaoVenda` válida.
+    e fechamento). Quando `tipoBoletim` existe, a PTAX é o "Fechamento";
+    o recurso do dia também usa o rótulo "Fechamento PTAX". "Fechamento
+    Interbancário" não serve. Uma resposta sem esse campo (o formato mínimo
+    usado em testes) vale pelo último boletim com `cotacaoVenda` válida.
     """
     validos = []
     for boletim in boletins:
@@ -126,7 +128,7 @@ def _extrair_ptax_de_venda(boletins) -> Decimal | None:
     if tipados:
         for boletim, cotacao in reversed(tipados):
             tipo = str(boletim.get("tipoBoletim", "")).strip().lower()
-            if tipo == "fechamento ptax":
+            if tipo in TIPOS_FECHAMENTO_PTAX:
                 return cotacao
         return None
 

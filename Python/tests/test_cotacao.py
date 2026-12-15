@@ -85,24 +85,39 @@ def _hoje(monkeypatch, ano, mes, dia):
     monkeypatch.setattr(cotacao_service, "_hoje", lambda: date(ano, mes, dia))
 
 
-def _corpo_ptax(fechamento, abertura=None):
+def _boletim(tipo, cotacao, hora="2026-12-08 13:09:20.232493"):
+    return {
+        "cotacaoVenda": cotacao,
+        "dataHoraCotacao": hora,
+        "tipoBoletim": tipo,
+    }
+
+
+def _corpo_ptax(fechamento, abertura=None, tipo_fechamento="Fechamento"):
     boletins = []
     if abertura is not None:
         boletins.append(
-            {
-                "cotacaoVenda": abertura,
-                "dataHoraCotacao": "2026-12-08 10:11:13.637779",
-                "tipoBoletim": "Abertura",
-            }
+            _boletim("Abertura", abertura, "2026-12-08 10:11:13.637779")
         )
-    boletins.append(
-        {
-            "cotacaoVenda": fechamento,
-            "dataHoraCotacao": "2026-12-08 13:09:20.232493",
-            "tipoBoletim": "Fechamento PTAX",
-        }
-    )
+    boletins.append(_boletim(tipo_fechamento, fechamento))
     return {"value": boletins}
+
+
+def _corpo_boletins_completos(fechamento, tipo_fechamento="Fechamento"):
+    return {
+        "value": [
+            _boletim("Abertura", "5.1111", "2026-12-08 10:06:12.274423"),
+            _boletim(
+                "Intermediário", "5.2222", "2026-12-08 11:07:17.753642"
+            ),
+            _boletim(
+                "Fechamento Interbancário",
+                "5.3333",
+                "2026-12-08 13:04:00.000000",
+            ),
+            _boletim(tipo_fechamento, fechamento),
+        ]
+    }
 
 
 def test_sem_token_da_401_antes_de_consultar(client, httpx_falso):
@@ -114,12 +129,13 @@ def test_sem_token_da_401_antes_de_consultar(client, httpx_falso):
     assert httpx_falso.chamadas == []
 
 
+@pytest.mark.parametrize("tipo_fechamento", ["Fechamento", "Fechamento PTAX"])
 def test_dia_util_devolve_fechamento_ptax_como_texto(
-    client, httpx_falso, monkeypatch
+    client, httpx_falso, monkeypatch, tipo_fechamento
 ):
     _hoje(monkeypatch, 2026, 12, 8)  # terça-feira
-    httpx_falso.corpos[("USD", "12-08-2026")] = _corpo_ptax(
-        "5.4321", abertura="5.1111"
+    httpx_falso.corpos[("USD", "12-08-2026")] = _corpo_boletins_completos(
+        "5.4321", tipo_fechamento
     )
 
     resposta = client.get("/cotacao/usd")
@@ -165,6 +181,56 @@ def test_recua_ate_a_data_de_sete_dias_atras(
     assert resposta.status_code == 200, resposta.text
     assert resposta.json()["data"] == "2026-12-01"
     assert "@dataCotacao='12-01-2026'" in httpx_falso.chamadas[-1][0]
+
+
+def test_dia_sem_fechamento_recua_para_o_dia_util_anterior(
+    client, httpx_falso, monkeypatch
+):
+    _hoje(monkeypatch, 2026, 12, 8)  # terça-feira
+    httpx_falso.corpos[("USD", "12-08-2026")] = {
+        "value": [
+            _boletim("Abertura", "5.1111", "2026-12-08 10:06:12.274423"),
+            _boletim(
+                "Intermediário", "5.2222", "2026-12-08 11:07:17.753642"
+            ),
+        ]
+    }
+    httpx_falso.corpos[("USD", "12-07-2026")] = _corpo_ptax("5.2222")
+
+    resposta = client.get("/cotacao/USD")
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["data"] == "2026-12-07"
+    assert len(httpx_falso.chamadas) == 2
+    assert "@dataCotacao='12-08-2026'" in httpx_falso.chamadas[0][0]
+    assert "@dataCotacao='12-07-2026'" in httpx_falso.chamadas[1][0]
+
+
+def test_fechamento_interbancario_nao_conta_como_ptax(
+    client, httpx_falso, monkeypatch
+):
+    _hoje(monkeypatch, 2026, 12, 8)  # terça-feira
+    httpx_falso.corpos[("USD", "12-08-2026")] = {
+        "value": [
+            _boletim("Abertura", "5.1111", "2026-12-08 10:06:12.274423"),
+            _boletim(
+                "Intermediário", "5.2222", "2026-12-08 11:07:17.753642"
+            ),
+            _boletim(
+                "Fechamento Interbancário",
+                "5.9999",
+                "2026-12-08 13:04:00.000000",
+            ),
+        ]
+    }
+    httpx_falso.corpos[("USD", "12-07-2026")] = _corpo_ptax("5.2222")
+
+    resposta = client.get("/cotacao/USD")
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["cotacao"] == "5.222200"
+    assert resposta.json()["data"] == "2026-12-07"
+    assert len(httpx_falso.chamadas) == 2
 
 
 def test_moeda_aceita_sem_ptax_da_404_sem_ir_a_rede(client, httpx_falso):
