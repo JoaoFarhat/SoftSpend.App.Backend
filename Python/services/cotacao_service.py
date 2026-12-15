@@ -25,7 +25,7 @@ URL_COTACAO_MOEDA_DIA = (
 )
 TIMEOUT_SEGUNDOS = 5.0
 CACHE_VALIDADE = timedelta(hours=1)
-JANELA_DIAS = 7
+RECUO_MAXIMO_DIAS = 7
 FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
 
 # Recurso `Moedas` da PTAX em 14/12/2026. Das moedas que o app aceita,
@@ -163,7 +163,8 @@ def _consultar_dia(moeda: str, dia: date) -> CotacaoResponse | None:
 
 def _buscar_na_fonte(moeda: str) -> CotacaoResponse | None:
     hoje = _hoje()
-    for passo in range(JANELA_DIAS):
+    # Inclui o dia inicial e o dia exatamente 7 dias antes.
+    for passo in range(RECUO_MAXIMO_DIAS + 1):
         dia = hoje - timedelta(days=passo)
         # PTAX só sai em dia útil. Feriado e dia ainda sem fechamento
         # voltam com `value` vazio e fazem a busca recuar dentro da janela.
@@ -179,7 +180,8 @@ def _cache_fresco(
     entrada: tuple[datetime, CotacaoResponse], agora: datetime
 ) -> bool:
     obtida_em, _ = entrada
-    return agora - obtida_em < CACHE_VALIDADE
+    idade = agora - obtida_em
+    return timedelta(0) <= idade < CACHE_VALIDADE
 
 
 def buscar_cotacao(moeda: str) -> CotacaoResponse:
@@ -212,5 +214,5 @@ def buscar_cotacao(moeda: str) -> CotacaoResponse:
     if resposta is None:
         raise CotacaoIndisponivel()
 
-    _guardar_cache(resposta, agora)
+    _guardar_cache(resposta, _agora())
     return resposta
