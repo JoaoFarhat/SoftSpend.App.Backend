@@ -119,6 +119,19 @@ Cadeia de migrations:
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
 
+## Cotação PTAX do dia (servidor)
+
+Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
+`30/minute`, mas fica fora da assinatura. `"BRL"` ou moeda fora de
+`MOEDAS_ACEITAS`: 422; moeda aceita sem PTAX: 404
+`cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
+Olinda (`https://olinda.bcb.gov.br`), com timeout de 5 s e sem seguir
+redirecionamento, escolhe o fechamento PTAX de venda do último dia útil
+(recuando até 7 dias) e guarda a resposta por 1 h em memória; se o
+Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
+`data` original. Sem migration e sem variável de ambiente. Testes em
+`tests/test_cotacao.py`, com `httpx` falso.
+
 ## Data do dia (servidor)
 
 Spec: `docs/data-do-dia.md` (tarefa D1). `dias.data` é um **instante** (a
