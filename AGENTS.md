@@ -219,17 +219,23 @@ Leitura de comprovante e de fatura com o Claude (`docs/leitura-por-claude.md`;
   nenhum chama a Anthropic.
 
 O teto diário (`services/limite_ia.py`, `docs/publicacao.md` §3) fica na
-tabela `uso_ia`, uma linha por (usuário, tipo, data UTC). A reserva é um
-upsert atômico com commit imediato: deploy/restart não zera a contagem, o
-mesmo teto vale para todos os workers/processos e um rollback posterior da
-requisição não devolve uma leitura que a IA respondeu. Como esse commit
-encerra a transação em andamento, `contar`/`devolver` só podem ser chamados
-antes de qualquer escrita de domínio pendente (as duas rotas atuais são
-leituras até aí). O `contar` roda depois do login, da assinatura e da
+tabela `uso_ia`, uma linha por (usuário, tipo, data UTC). A reserva usa um
+upsert dentro de uma transação curta, com commit imediato quando há vaga:
+deploy/restart não zera a contagem, o mesmo teto vale para todos os
+workers/processos e um rollback posterior da requisição não devolve uma
+leitura que a IA respondeu.
+No MySQL a decisão não sai do `rowcount`: o SQLAlchemy liga
+`CLIENT_FOUND_ROWS`, que conta a linha encontrada mesmo quando o UPDATE não
+muda valor. O upsert usa `teto + 1` como sentinela de recusa, o serviço relê
+`n` enquanto a transação ainda segura o lock da linha e o rollback desfaz a
+sentinela antes do 429; `n == teto` é reserva válida, não recusa. Como commit
+e rollback encerram a transação em andamento, `contar`/`devolver` só podem ser
+chamados antes de qualquer escrita de domínio pendente (as duas rotas atuais
+são leituras até aí). O `contar` roda depois do login, da assinatura e da
 validação do arquivo, e antes da chamada ao Claude — arquivo recusado na
-validação não gasta cota. Em
-`POST /api/faturas/ler` só o PDF conta (OFX e CSV não vão à IA). Estourado,
-a resposta é `429` com `{"error": "daily_ai_limit"}` e `request_id`.
+validação não gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e CSV
+não vão à IA). Estourado, a resposta é `429` com
+`{"error": "daily_ai_limit"}` e `request_id`.
 
 Armazenamento de notas fiscais (`services/storage_service.py`), compatível com
 AWS S3, Cloudflare R2, Supabase Storage e MinIO:

@@ -6,13 +6,14 @@ para todos os workers/processos. Cobre só as rotas que chamam o Claude:
 `POST /gastos/extrair` (tipo `comprovante`) e `POST /api/faturas/ler` com PDF
 (tipo `fatura`; OFX e CSV não passam por IA e não contam).
 
-A reserva é um upsert atômico: o banco incrementa `n` somente enquanto há
-vaga, então duas requisições simultâneas não leem o mesmo número e passam
-juntas do teto. O `contar` commita na hora: um erro depois da chamada à IA
-(422/500 com a IA já respondida) faz o `get_db` desfazer a transação da
-requisição, mas não a cota gasta. Como esse commit encerra a transação em
-andamento, as rotas só podem chamar `contar`/`devolver` enquanto não tiverem
-escrita de domínio pendente — hoje as duas são leituras até esse ponto.
+A reserva é um upsert dentro de uma transação curta: o contador final só sobe
+enquanto há vaga, então duas requisições simultâneas não leem o mesmo número e
+passam juntas do teto. Havendo vaga, o `contar` commita na hora: um erro
+depois da chamada à IA (422/500 com a IA já respondida) faz o `get_db`
+desfazer a transação da requisição, mas não a cota gasta. Esse commit encerra
+a transação em andamento; por isso, as rotas só podem chamar
+`contar`/`devolver` enquanto não tiverem escrita de domínio pendente — hoje
+as duas são leituras até esse ponto.
 
 `devolver` desfaz uma contagem quando a leitura não aconteceu (sem chave,
 sem crédito, chave inválida, 429, fora do ar, rede): a vaga do dia só fica
@@ -41,18 +42,33 @@ _PARAMETROS = (
     bindparam("teto", type_=Integer),
 )
 
-# MySQL: um único comando cria a linha ou incrementa o contador existente.
-# Quando `n` já chegou ao teto o UPDATE é um no-op e `rowcount` sai 0 (com
-# o rowcount padrão do PyMySQL, de linhas alteradas); só então a resposta é
-# 429. Na inserção sai 1 e no incremento sai 2 — qualquer valor diferente de
-# 0 significa vaga reservada.
+# MySQL: um único comando cria a linha ou incrementa o contador existente. A
+# decisão não pode sair do `rowcount`: o SQLAlchemy liga CLIENT_FOUND_ROWS no
+# PyMySQL e, com essa flag, uma linha encontrada conta como 1 mesmo quando o
+# UPDATE não muda valor nenhum. Por isso a recusa usa `teto + 1` como sentinela
+# temporária e o valor é relido na mesma transação. A vaga que chega exatamente
+# ao teto termina com `n == teto` e passa; sem vaga, `n > teto` e o rollback do
+# `contar` desfaz a sentinela antes do 429. O lock da linha, segurado até o
+# commit/rollback, impede que outra requisição mude o contador entre o
+# incremento e a leitura.
 _RESERVA_MYSQL = text(
     """
     INSERT INTO uso_ia (usuario_id, tipo, dia, n)
     VALUES (:usuario_id, :tipo, :dia, 1)
-    ON DUPLICATE KEY UPDATE n = IF(n < :teto, n + 1, n)
+    ON DUPLICATE KEY UPDATE n = IF(n < :teto, n + 1, :teto + 1)
     """
 ).bindparams(*_PARAMETROS)
+
+_LEITURA_MYSQL = text(
+    """
+    SELECT n
+    FROM uso_ia
+    WHERE usuario_id = :usuario_id
+      AND tipo = :tipo
+      AND dia = :dia
+    FOR UPDATE
+    """
+).bindparams(*_PARAMETROS[:3])
 
 # SQLite/PostgreSQL: o mesmo upsert, com o teto no WHERE do conflito. Nele o
 # `rowcount` é 0 quando a condição não deixa o incremento acontecer, inclusive
@@ -124,7 +140,15 @@ def contar(db: Session, user_id: str, tipo: str, hoje: date | None = None) -> da
     }
     dialeto = db.get_bind().dialect.name
     resultado = db.execute(_reserva_sql(dialeto), parametros)
-    if resultado.rowcount == 0:
+    if dialeto == "mysql":
+        n = db.execute(_LEITURA_MYSQL, parametros).scalar_one()
+        if n > teto:
+            # O rollback precisa acontecer aqui, e não só no `get_db`: sem ele
+            # uma sessão usada fora da FastAPI poderia commitar a sentinela
+            # `teto + 1` junto com outra escrita.
+            db.rollback()
+            raise HTTPException(status_code=429, detail="daily_ai_limit")
+    elif resultado.rowcount == 0:
         raise HTTPException(status_code=429, detail="daily_ai_limit")
     # A vaga precisa ficar gravada mesmo se a rota levantar depois (422/500
     # com a IA já respondida): como em `redefinicao_senha_service`, o commit

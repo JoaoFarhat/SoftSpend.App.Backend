@@ -4,7 +4,8 @@ O resto da suíte usa SQLite, mas o merge na `main` aplica a migration direto
 no MySQL da produção — o ramo MySQL do backfill de `dias.data_dia`
 (`b8e4d2f6a1c3`, `IF(HOUR(data) >= 11, ...)`) nunca tinha rodado num MySQL
 antes de ir para o ar. Sem `MYSQL_TESTE_URL` o teste pula inteiro, então
-nada muda no Windows/dev local.
+nada muda no Windows/dev local. O mesmo banco cobre a reserva do teto de IA:
+o `CLIENT_FOUND_ROWS` que escondia a recusa só aparece num MySQL de verdade.
 
 Cenário (mesma ideia do `test_migration_backfill_pela_hora_utc_e_downgrade_sem_perda`
 em `test_data_do_dia.py`, agora pela cadeia inteira do Alembic): sobe o
@@ -23,8 +24,10 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 _PASTA = Path(__file__).resolve().parents[1]
 _INI = _PASTA / "alembic" / "alembic.ini"
@@ -76,8 +79,11 @@ def mysql(monkeypatch):
     # `ciclo_id` tem o índice próprio que o MySQL cria para ela. O `create_all`
     # já nasce com o índice composto e o MySQL o usa para a FK — sem este
     # índice o downgrade (que derruba o composto) falharia só aqui (1553).
-    with engine.begin() as conexao:
-        conexao.execute(text("CREATE INDEX ciclo_id ON dias (ciclo_id)"))
+    # Como a fixture roda mais de uma vez no mesmo MySQL, cria só se faltar.
+    indices_dias = {i["name"] for i in inspect(engine).get_indexes("dias")}
+    if "ciclo_id" not in indices_dias:
+        with engine.begin() as conexao:
+            conexao.execute(text("CREATE INDEX ciclo_id ON dias (ciclo_id)"))
     yield engine
     engine.dispose()
 
@@ -112,6 +118,45 @@ def _data_dia_por_client_id(engine) -> dict:
                 text("SELECT client_id, data_dia FROM dias")
             )
         }
+
+
+def test_reserva_ate_o_teto_e_429_na_seguinte_num_mysql_de_verdade(
+    mysql, monkeypatch
+):
+    """A reserva que chega exatamente ao teto passa; a seguinte recebe 429.
+
+    É o caso que o `rowcount` com CLIENT_FOUND_ROWS não distingue: a segunda
+    reserva termina com `n == teto` e a terceira encontra a linha sem ter vaga.
+    """
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
+    from services import limite_ia
+
+    hoje = date(2026, 12, 18)
+    user_id = "user-limite-mysql"
+    with mysql.begin() as conexao:
+        conexao.execute(
+            text(
+                "INSERT INTO users (id, nome, username, email, senha_hash) "
+                "VALUES ('user-limite-mysql', 'L', 'user_limite_mysql', "
+                "'limite-mysql@example.com', 'hash')"
+            )
+        )
+
+    with Session(mysql) as db:
+        limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        with pytest.raises(HTTPException) as erro:
+            limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        assert erro.value.status_code == 429
+
+    with mysql.connect() as conexao:
+        n = conexao.execute(
+            text(
+                "SELECT n FROM uso_ia WHERE usuario_id = 'user-limite-mysql' "
+                "AND tipo = 'comprovante' AND dia = '2026-12-18'"
+            )
+        ).scalar_one()
+    assert n == 2
 
 
 def test_migrations_num_mysql_de_verdade(mysql):
