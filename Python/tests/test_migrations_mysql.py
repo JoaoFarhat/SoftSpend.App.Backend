@@ -231,6 +231,32 @@ def test_migrations_num_mysql_de_verdade(mysql):
         "dia",
     ]
 
+    # e5b9d3a7c1f4: `cotacoes_dia` com o único (data, moeda); desce e sobe.
+    assert "cotacoes_dia" in inspect(mysql).get_table_names()
+    with mysql.begin() as conexao:
+        conexao.execute(
+            text(
+                "INSERT INTO cotacoes_dia (data, moeda, venda, criado_em) "
+                "VALUES ('2026-12-17', 'PYG', 0.00091830, '2026-12-17 13:00:00'), "
+                "('2026-12-25', '---', NULL, '2026-12-28 10:00:00')"
+            )
+        )
+    with mysql.connect() as conexao:
+        assert str(
+            conexao.execute(
+                text("SELECT venda FROM cotacoes_dia WHERE moeda = 'PYG'")
+            ).scalar()
+        ) == "0.00091830"
+    unicos = {
+        u["name"]: u["column_names"]
+        for u in inspect(mysql).get_unique_constraints("cotacoes_dia")
+    }
+    assert unicos["uix_cotacao_dia_data_moeda"] == ["data", "moeda"]
+    command.downgrade(config, "e5b7c9d1f3a4")
+    assert "cotacoes_dia" not in inspect(mysql).get_table_names()
+    command.upgrade(config, "head")
+    assert "cotacoes_dia" in inspect(mysql).get_table_names()
+
     # Desce a assinatura do Google e o uso de IA de uma vez: a linha da
     # Apple sobrevive quando as duas migrations sobem de novo.
     command.downgrade(config, "c1e5a7b3d9f2")
