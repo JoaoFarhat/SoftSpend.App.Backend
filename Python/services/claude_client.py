@@ -9,11 +9,14 @@ sempre com `max_retries=1` — e chamam `ler_json`, que:
   `top_p` nem `top_k` (o Haiku 5.5 recusa com 400) nem prefill;
 - traduz em `ClaudeSemResposta` os erros em que a leitura não aconteceu por
   causa do nosso lado ou do serviço: sem crédito, chave inválida ou revogada,
-  limite de uso (429), Anthropic fora do ar (5xx/529) e rede/timeout. Quem
-  chama devolve a vaga do dia e responde como "sem chave";
+  limite de uso (429), Anthropic fora do ar (5xx/529) e rede/timeout. A
+  rota responde como "sem chave";
 - deixa subir cru qualquer outro erro (ex.: 400 de arquivo recusado): a
   chamada foi atendida e a vaga fica gasta, senão uma recusa contornaria o
-  teto diário.
+  teto diário;
+- anota em `acompanhar()` se o Claude atendeu (resposta ou recusa do
+  pedido). É por essa anotação que o `services/leitura_ia.py` decide entre
+  gastar e devolver a vaga do dia, qualquer que seja a exceção.
 
 O log da falha sai uma vez por hora por motivo, só com o motivo — nunca a
 chave, a mensagem da API ou o conteúdo enviado.
@@ -23,6 +26,8 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import anthropic
@@ -120,6 +125,39 @@ def motivo_sem_resposta(erro: Exception) -> str | None:
     return None
 
 
+class Acompanhamento:
+    """Se o Claude atendeu algum pedido dentro de `acompanhar()`."""
+
+    def __init__(self):
+        self.respondeu = False
+
+
+_acompanhamento: ContextVar[Acompanhamento | None] = ContextVar(
+    "claude_acompanhamento", default=None
+)
+
+
+@contextmanager
+def acompanhar():
+    """Anota, para quem cobra a vaga do dia (`services/leitura_ia.py`), se o
+    Claude atendeu: devolveu resposta (mesmo inútil) ou recusou o pedido com
+    um erro que não é "sem resposta". Por `ContextVar`, então vale na mesma
+    thread/contexto de quem abriu o bloco.
+    """
+    estado = Acompanhamento()
+    token = _acompanhamento.set(estado)
+    try:
+        yield estado
+    finally:
+        _acompanhamento.reset(token)
+
+
+def _anotar_resposta() -> None:
+    estado = _acompanhamento.get()
+    if estado is not None:
+        estado.respondeu = True
+
+
 def _relogio() -> float:
     """Separado para o teste avançar o relógio sem mexer no `time` global."""
     return time.monotonic()
@@ -158,9 +196,14 @@ def ler_json(
     except Exception as erro:
         motivo = motivo_sem_resposta(erro)
         if motivo is None:
+            if isinstance(erro, anthropic.APIStatusError):
+                # Pedido recusado pela API (ex.: 400 de arquivo): foi
+                # atendido, a vaga do dia fica gasta.
+                _anotar_resposta()
             raise
         _logar_uma_vez_por_hora(motivo)
         raise ClaudeSemResposta(motivo) from None
+    _anotar_resposta()
 
     # Com o raciocínio ligado (padrão do Haiku 5.5) vem um bloco `thinking`
     # antes do texto; o JSON está no primeiro bloco `text`.

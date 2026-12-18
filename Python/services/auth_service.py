@@ -10,6 +10,7 @@ import secrets
 import uuid
 
 import models
+from database import transacional, unidade_de_trabalho
 from repositories import auth_repository
 from dtos.auth import RegisterRequest, LoginRequest
 
@@ -123,6 +124,18 @@ class EmailJaCadastrado(ValueError):
         super().__init__(ERRO_EMAIL_JA_CADASTRADO)
 
 
+@transacional
+def cadastrar_e_entrar(
+    db: Session, dados: RegisterRequest
+) -> tuple[models.User, str, str]:
+    """`POST /auth/register`: conta e primeira sessão na mesma transação
+    (sem conta gravada sem sessão, nem o contrário)."""
+    usuario = registrar(db, dados)
+    access_token, refresh_token = iniciar_sessao(db, usuario.id)
+    return usuario, access_token, refresh_token
+
+
+@transacional
 def registrar(db: Session, dados: RegisterRequest) -> models.User:
     if auth_repository.buscar_por_email(db, dados.email):
         raise EmailJaCadastrado()
@@ -139,6 +152,7 @@ def registrar(db: Session, dados: RegisterRequest) -> models.User:
     return auth_repository.criar_usuario(db, novo_usuario)
 
 
+@transacional
 def login(db: Session, dados: LoginRequest) -> tuple[models.User, str, str]:
     usuario = auth_repository.buscar_por_email(db, dados.email)
 
@@ -194,6 +208,23 @@ def validar_token(token: str) -> str | None:
 def refresh_access_token(
     db: Session, refresh_token: str
 ) -> tuple[models.User, str, str]:
+    """Rotação do refresh token (`POST /auth/refresh`).
+
+    O reuso de um token já rotacionado revoga todas as sessões do usuário e
+    responde erro: a revogação é o resultado do caso de uso, então a unidade
+    de trabalho confirma primeiro e o erro sobe depois, fora dela.
+    """
+    with unidade_de_trabalho(db):
+        resultado = _rotacionar(db, refresh_token)
+    if resultado is None:
+        raise ValueError("Refresh token invalido ou expirado")
+    return resultado
+
+
+def _rotacionar(
+    db: Session, refresh_token: str
+) -> tuple[models.User, str, str] | None:
+    """Par novo, ou `None` quando o reuso derrubou as sessões."""
     token_hash = _hash_token(refresh_token)
     # Bloqueia a linha ate o fim da transacao: duas requisicoes simultaneas com o
     # mesmo refresh token serializam aqui, entao a segunda ve revoked_at ja
@@ -244,11 +275,9 @@ def refresh_access_token(
             rt.user_id,
         )
         auth_repository.revogar_todos_refresh_tokens_por_usuario(db, rt.user_id)
-        # O controller converte o erro em HTTP 401, e get_db faz rollback em
-        # qualquer excecao. O commit explicito garante que a resposta de
-        # seguranca (revogar a familia) sobreviva a esse rollback.
-        db.commit()
-        raise ValueError("Refresh token invalido ou expirado")
+        # Sem lançar aqui: a revogação precisa ser confirmada pela unidade de
+        # trabalho, e o erro (401 na rota) sai depois, em `refresh_access_token`.
+        return None
 
     if rt.expires_at <= agora:
         raise ValueError("Refresh token invalido ou expirado")
@@ -269,6 +298,7 @@ def refresh_access_token(
     return usuario, access_token, novo_refresh_token
 
 
+@transacional
 def logout(db: Session, refresh_token: str | None) -> None:
     if not refresh_token:
         return
@@ -280,5 +310,6 @@ def logout(db: Session, refresh_token: str | None) -> None:
     auth_repository.revogar_sessao(db, rt.session_id)
 
 
+@transacional
 def excluir_conta(db: Session, user_id: str) -> None:
     auth_repository.excluir_usuario_por_id(db, user_id)

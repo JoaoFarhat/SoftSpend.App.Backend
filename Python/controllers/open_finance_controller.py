@@ -28,7 +28,7 @@ from dtos.open_finance import (
 )
 from limiter import limiter
 from repositories import open_finance_repository
-from services import open_finance_service
+from services import open_finance_reconciliation_service, open_finance_service
 from services.open_finance_service import PluggyRequestError
 
 logger = logging.getLogger(__name__)
@@ -164,10 +164,7 @@ def detalhar_fatura(
     fatura = open_finance_repository.buscar_fatura(db, user_id, fatura_id)
     if not fatura:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    fatura.transacoes = open_finance_repository.listar_transacoes_fatura(
-        db, user_id, fatura_id
-    )
-    return fatura
+    return open_finance_repository.fatura_com_transacoes(db, user_id, fatura)
 
 
 @router.get(
@@ -211,10 +208,12 @@ def confirmar_match(
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    match = open_finance_repository.buscar_match(db, user_id, match_id)
+    match = open_finance_reconciliation_service.confirmar_match_do_usuario(
+        db, user_id, match_id
+    )
     if not match:
         raise HTTPException(status_code=404, detail="Match não encontrado")
-    return open_finance_repository.confirmar_match(db, match)
+    return match
 
 
 @router.delete(
@@ -228,12 +227,12 @@ def remover_match(
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    match = open_finance_repository.buscar_match(db, user_id, match_id)
-    if not match:
+    resposta = open_finance_reconciliation_service.remover_match_do_usuario(
+        db, user_id, match_id
+    )
+    if resposta is None:
         raise HTTPException(status_code=404, detail="Match não encontrado")
-    response = ExpenseTransactionMatchResponse.model_validate(match)
-    open_finance_repository.remover_match(db, match)
-    return response
+    return resposta
 
 
 def _validar_webhook(

@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 import models
 
 
@@ -309,6 +310,18 @@ def buscar_match(db: Session, user_id: str, match_id: int):
         )
         .first()
     )
+
+
+def fatura_com_transacoes(db: Session, user_id: str, fatura):
+    """Preenche `fatura.transacoes` com as compras do usuário, para a resposta.
+
+    `set_committed_value` e não atribuição: atribuir marcaria a fatura como
+    alterada na sessão (uma escrita que ninguém pediu).
+    """
+    set_committed_value(
+        fatura, "transacoes", listar_transacoes_fatura(db, user_id, fatura.id)
+    )
+    return fatura
 
 
 def confirmar_match(

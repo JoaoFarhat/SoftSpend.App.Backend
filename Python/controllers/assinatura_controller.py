@@ -57,23 +57,18 @@ def registrar_transacao(
     try:
         return assinatura_service.registrar_transacao(db, user_id, corpo.jws)
     except apple_service.AppleNaoConfigurada:
-        db.rollback()
         logger.error("POST /api/assinatura/transacoes sem configuração da Apple")
         raise HTTPException(status_code=503, detail=MSG_NAO_CONFIGURADA)
     except apple_service.ComprovanteInvalido as exc:
-        db.rollback()
         logger.info("Transação recusada: %s", exc)
         raise HTTPException(status_code=400, detail=MSG_INVALIDO)
     except assinatura_service.AssinaturaDeOutraConta:
-        db.rollback()
         logger.info("Transação de outra conta recusada")
         raise HTTPException(status_code=409, detail=MSG_OUTRA_CONTA)
     except assinatura_service.AssinaturaEmOutraLoja as exc:
-        db.rollback()
         logger.info("Compra da Apple recusada: assinatura ativa na outra loja")
         raise HTTPException(status_code=409, detail=MSG_OUTRA_LOJA[exc.loja])
     except apple_service.AppleIndisponivel:
-        db.rollback()
         logger.warning("Apple indisponível em /transacoes")
         raise HTTPException(status_code=503, detail=MSG_APPLE_FORA)
 
@@ -82,16 +77,13 @@ def _processar(db: Session, signed_payload: str) -> JSONResponse:
     try:
         resultado = assinatura_service.processar_notificacao(db, signed_payload)
     except apple_service.AppleNaoConfigurada:
-        db.rollback()
         logger.error("Webhook da Apple sem configuração")
         return JSONResponse(status_code=503, content={"error": MSG_NAO_CONFIGURADA})
     except apple_service.ComprovanteInvalido as exc:
-        db.rollback()
         logger.warning("Webhook da Apple com assinatura inválida: %s", exc)
         return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
     except Exception:
         # A Apple repete; o notificationUUID não ficou gravado.
-        db.rollback()
         logger.exception("Webhook da Apple falhou ao reconciliar")
         return JSONResponse(status_code=500, content={"error": "Erro interno."})
     logger.info("Webhook da Apple: %s", resultado)
@@ -133,27 +125,21 @@ def registrar_compra_google(
             db, user_id, corpo.purchase_token, corpo.produto
         )
     except google_play_service.GoogleNaoConfigurado:
-        db.rollback()
         logger.error("POST /api/assinatura/google sem configuração do Google")
         raise HTTPException(status_code=503, detail=MSG_NAO_CONFIGURADA)
     except google_play_service.CompraInvalida as exc:
-        db.rollback()
         logger.info("Compra do Google recusada: %s", exc)
         raise HTTPException(status_code=400, detail=MSG_INVALIDO)
     except assinatura_service.CompraDeOutraConta:
-        db.rollback()
         logger.info("Compra do Google de outra conta recusada (403)")
         raise HTTPException(status_code=403, detail=MSG_CONTA_DA_COMPRA)
     except assinatura_service.AssinaturaDeOutraConta:
-        db.rollback()
         logger.info("Compra do Google já ligada a outra conta (409)")
         raise HTTPException(status_code=409, detail=MSG_OUTRA_CONTA)
     except assinatura_service.AssinaturaEmOutraLoja as exc:
-        db.rollback()
         logger.info("Compra do Google recusada: assinatura ativa na outra loja")
         raise HTTPException(status_code=409, detail=MSG_OUTRA_LOJA[exc.loja])
     except google_play_service.GoogleIndisponivel:
-        db.rollback()
         logger.warning("Google indisponível em /api/assinatura/google")
         raise HTTPException(status_code=503, detail=MSG_APPLE_FORA)
 
@@ -180,20 +166,16 @@ def _processar_google(db: Session, authorization: str | None, corpo) -> JSONResp
     try:
         resultado = assinatura_service.processar_notificacao_google(db, corpo)
     except google_play_service.GoogleNaoConfigurado:
-        db.rollback()
         logger.error("Webhook do Google sem configuração")
         return JSONResponse(status_code=503, content={"error": MSG_NAO_CONFIGURADA})
     except google_play_service.CompraInvalida as exc:
-        db.rollback()
         logger.warning("Webhook do Google com corpo inválido: %s", exc)
         return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
     except google_play_service.GoogleIndisponivel:
         # O Pub/Sub repete; o messageId não ficou gravado.
-        db.rollback()
         logger.warning("Google indisponível no webhook; o Pub/Sub repete")
         return JSONResponse(status_code=503, content={"error": MSG_APPLE_FORA})
     except Exception:
-        db.rollback()
         logger.exception("Webhook do Google falhou ao reconciliar")
         return JSONResponse(status_code=500, content={"error": "Erro interno."})
     logger.info("Webhook do Google: %s", resultado)

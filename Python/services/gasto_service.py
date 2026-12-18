@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 import models, dtos
+from database import transacional
 from dtos.gasto import GastoRequest
 from repositories import gasto_repository, dia_repository, ciclo_repository
 from services import dia_service, open_finance_reconciliation_service, storage_service
@@ -35,6 +36,7 @@ def _checar_teto_total_viagem(db: Session, ciclo: models.Ciclo, incremento: Deci
         )
 
 
+@transacional
 def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
     # Trava ciclo → dia: um DELETE do mesmo dia ao mesmo tempo espera este
     # gasto entrar (e o desconta) ou já o apagou (404 aqui).
@@ -157,6 +159,7 @@ def buscar_gasto(db: Session, gasto_id: int, user_id: str):
     return _buscar_gasto_do_usuario(db, gasto_id, user_id)
 
 
+@transacional
 def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, user_id: str):
     gasto, dias = _travar_gasto(db, gasto_id, user_id, gasto_request.dia_id)
 
@@ -207,6 +210,7 @@ def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, use
     return gasto
 
 
+@transacional
 def remover_gasto(db: Session, gasto_id: int, user_id: str):
     gasto, dias = _travar_gasto(db, gasto_id, user_id)
 
@@ -255,6 +259,7 @@ def _travar_gasto_comprovante(db: Session, gasto_id: int) -> models.Gasto:
     return gasto
 
 
+@transacional
 def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type: str, user_id: str):
     """Sobe a nota fiscal e vincula ao gasto, substituindo a anterior se existir."""
     if not storage_service.esta_configurado():
@@ -289,6 +294,7 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
     return gasto
 
 
+@transacional
 def remover_comprovante(db: Session, gasto_id: int, user_id: str):
     _buscar_gasto_do_usuario(db, gasto_id, user_id)
     gasto = _travar_gasto_comprovante(db, gasto_id)
