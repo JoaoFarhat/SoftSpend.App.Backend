@@ -299,6 +299,30 @@ def test_cache_vencido_volta_se_o_banco_central_estiver_fora(
     assert len(httpx_falso.chamadas) == 2
 
 
+def test_busca_respeita_teto_total_de_quinze_segundos(client, monkeypatch):
+    _hoje(monkeypatch, 2026, 12, 8)
+    relogio = [0.0]
+    timeouts = []
+
+    def get_lento_vazio(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        # Resposta vazia que chega quase no limite de cada chamada: sem o
+        # teto total, os dias úteis da janela prenderiam a thread em fila.
+        relogio[0] += 4.9
+        return RespostaHttpxFalsa({"value": []})
+
+    monkeypatch.setattr(cotacao_service, "_monotonico", lambda: relogio[0])
+    monkeypatch.setattr(cotacao_service.httpx, "get", get_lento_vazio)
+
+    resposta = client.get("/cotacao/USD")
+
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == "banco_central_indisponivel"
+    assert len(timeouts) == 4
+    assert timeouts[:3] == [5.0, 5.0, 5.0]
+    assert timeouts[3] == pytest.approx(0.3)
+
+
 def test_boletim_sem_tipo_usa_o_ultimo_valor_valido(
     client, httpx_falso, monkeypatch
 ):

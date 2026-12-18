@@ -7,7 +7,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from database import get_db
-from controllers.ciclo_controller import router as ciclo_router
+from controllers.ciclo_controller import (
+    HEADER_PROXIMO_ANTES_DE,
+    router as ciclo_router,
+)
 from controllers.dia_controller import router as dia_router
 from controllers.gasto_controller import router as gasto_router
 from controllers.auth_controller import router as auth_router
@@ -57,6 +60,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[HEADER_PROXIMO_ANTES_DE],
 )
 
 app.include_router(ciclo_router)

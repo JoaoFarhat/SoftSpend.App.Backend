@@ -153,10 +153,6 @@ def _travar_gasto(db: Session, gasto_id: int, user_id: str, novo_dia_id: int | N
     )
 
 
-def buscar_gasto(db: Session, gasto_id: int, user_id: str):
-    return _buscar_gasto_do_usuario(db, gasto_id, user_id)
-
-
 def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, user_id: str):
     gasto, dias = _travar_gasto(db, gasto_id, user_id, gasto_request.dia_id)
 
@@ -223,7 +219,7 @@ def remover_gasto(db: Session, gasto_id: int, user_id: str):
     return None
 
 
-def _buscar_gasto_do_usuario(db: Session, gasto_id: int, user_id: str) -> models.Gasto:
+def buscar_gasto(db: Session, gasto_id: int, user_id: str) -> models.Gasto:
     # Só a conferência de dono, sem trava: nos caminhos de comprovante a
     # linha não pode ficar presa durante o upload ao bucket (a parte lenta).
     # A `comprovante_key` é relida com trava em `_travar_gasto_comprovante`.
@@ -260,7 +256,7 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
     if not storage_service.esta_configurado():
         raise HTTPException(status_code=503, detail="Armazenamento de comprovantes indisponível")
 
-    _buscar_gasto_do_usuario(db, gasto_id, user_id)
+    buscar_gasto(db, gasto_id, user_id)
 
     # ValueError do storage = arquivo ilegivel/invalido: responde 422 com a
     # mensagem para o usuario, antes de qualquer gravacao no banco. Sem este
@@ -290,7 +286,7 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
 
 
 def remover_comprovante(db: Session, gasto_id: int, user_id: str):
-    _buscar_gasto_do_usuario(db, gasto_id, user_id)
+    buscar_gasto(db, gasto_id, user_id)
     gasto = _travar_gasto_comprovante(db, gasto_id)
     key = gasto.comprovante_key
 

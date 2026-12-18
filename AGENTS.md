@@ -125,9 +125,10 @@ Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
 `30/minute`, mas fica fora da assinatura. `"BRL"` ou moeda fora de
 `MOEDAS_ACEITAS`: 422; moeda aceita sem PTAX: 404
 `cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
-Olinda (`https://olinda.bcb.gov.br`), com timeout de 5 s e sem seguir
-redirecionamento, escolhe o fechamento PTAX de venda do último dia útil
-(recuando até 7 dias) e guarda a resposta por 1 h em memória; se o
+Olinda (`https://olinda.bcb.gov.br`), com timeout de no máximo 5 s por
+consulta, teto de 15 s para a busca inteira e sem seguir redirecionamento,
+escolhe o fechamento PTAX de venda do último dia útil (recuando até 7
+dias) e guarda a resposta por 1 h em memória; se o
 Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
 `data` original. Sem migration e sem variável de ambiente. Testes em
 `tests/test_cotacao.py`, com `httpx` falso.
@@ -169,7 +170,8 @@ cabeçalho, acabou — inclusive numa última página cheia, porque o servidor
 faz uma consulta de existência em vez de inferir pelo tamanho. Quem quer
 página menor manda `limit` (por exemplo, `limit=20`). Baixar o padrão
 para 20 fica para depois da confirmação de que os apps publicados já
-paginam. Testes em `tests/test_ciclos_resumo.py`.
+paginam. O CORS expõe `X-Proximo-Antes-De` para clientes web.
+Testes em `tests/test_ciclos_resumo.py`.
 
 ## Isolamento por usuário (UUID)
 

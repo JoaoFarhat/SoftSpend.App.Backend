@@ -3,11 +3,13 @@
 Busca só no host oficial do Olinda, sem seguir redirecionamento e com no
 máximo 5 segundos por chamada. A última cotação lida fica 1 hora em
 memória por moeda: dentro da validade ela nem vai à rede; vencida, ela
-ainda é o fallback se o Banco Central não responder.
+ainda é o fallback se o Banco Central não responder. A busca inteira tem
+teto de 15 segundos para não prender uma thread da API.
 """
 
 import logging
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -24,6 +26,7 @@ URL_COTACAO_MOEDA_DIA = (
     f"{HOST_BANCO_CENTRAL}/olinda/servico/PTAX/versao/v1/odata/CotacaoMoedaDia"
 )
 TIMEOUT_SEGUNDOS = 5.0
+TIMEOUT_TOTAL_SEGUNDOS = 15.0
 CACHE_VALIDADE = timedelta(hours=1)
 RECUO_MAXIMO_DIAS = 7
 FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
@@ -56,6 +59,10 @@ _cache: dict[str, tuple[datetime, CotacaoResponse]] = {}
 
 def _agora() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _monotonico() -> float:
+    return time.monotonic()
 
 
 def _hoje() -> date:
@@ -135,10 +142,12 @@ def _extrair_ptax_de_venda(boletins) -> Decimal | None:
     return validos[-1][1]
 
 
-def _consultar_dia(moeda: str, dia: date) -> CotacaoResponse | None:
+def _consultar_dia(
+    moeda: str, dia: date, timeout: float = TIMEOUT_SEGUNDOS
+) -> CotacaoResponse | None:
     resposta_http = httpx.get(
         _url_cotacao(moeda, dia),
-        timeout=TIMEOUT_SEGUNDOS,
+        timeout=timeout,
         follow_redirects=False,
     )
     if resposta_http.status_code != 200:
@@ -165,14 +174,22 @@ def _consultar_dia(moeda: str, dia: date) -> CotacaoResponse | None:
 
 def _buscar_na_fonte(moeda: str) -> CotacaoResponse | None:
     hoje = _hoje()
-    # Inclui o dia inicial e o dia exatamente 7 dias antes.
+    inicio = _monotonico()
+    # Inclui o dia inicial e o dia exatamente 7 dias antes, sem ultrapassar
+    # o teto total: sem ele, várias respostas lentas de 5 s em fila prendiam
+    # uma thread da API quando o Banco Central estava lento.
     for passo in range(RECUO_MAXIMO_DIAS + 1):
         dia = hoje - timedelta(days=passo)
         # PTAX só sai em dia útil. Feriado e dia ainda sem fechamento
         # voltam com `value` vazio e fazem a busca recuar dentro da janela.
         if dia.weekday() >= 5:
             continue
-        achada = _consultar_dia(moeda, dia)
+        restante = TIMEOUT_TOTAL_SEGUNDOS - (_monotonico() - inicio)
+        if restante <= 0:
+            raise BancoCentralIndisponivel()
+        achada = _consultar_dia(
+            moeda, dia, timeout=min(TIMEOUT_SEGUNDOS, restante)
+        )
         if achada is not None:
             return achada
     return None
