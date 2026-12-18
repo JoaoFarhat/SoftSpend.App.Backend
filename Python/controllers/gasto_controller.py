@@ -120,7 +120,12 @@ async def _ler_arquivo(
     dependencies=[Depends(exigir_assinatura)],
 )
 @limiter.limit("20/minute")
-async def extrair_gasto_de_imagem(request: Request, imagem: UploadFile = File(...), user_id: str = Depends(get_current_user_id)):
+async def extrair_gasto_de_imagem(
+    request: Request,
+    imagem: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
     conteudo, mime = await _ler_arquivo(imagem, permitir_pdf=True)
 
     dia_contado = None
@@ -134,7 +139,9 @@ async def extrair_gasto_de_imagem(request: Request, imagem: UploadFile = File(..
 
         # Teto diário por usuário: depois da validação e da rasterização
         # (arquivo recusado não gasta cota), antes da chamada ao Claude.
-        dia_contado = limite_ia.contar(user_id, limite_ia.COMPROVANTE)
+        dia_contado = await run_in_threadpool(
+            limite_ia.contar, db, user_id, limite_ia.COMPROVANTE
+        )
         dados = await run_in_threadpool(ocr_service.extrair_gasto_da_imagem, conteudo)
         return dados
     except HTTPException:
@@ -144,7 +151,13 @@ async def extrair_gasto_de_imagem(request: Request, imagem: UploadFile = File(..
         # 429, Claude fora do ar, rede ou imagem que não abriu): 422 e a vaga
         # volta no mesmo dia
         # do `contar` (a virada UTC pode ter passado durante a chamada).
-        limite_ia.devolver(user_id, limite_ia.COMPROVANTE, hoje=dia_contado)
+        await run_in_threadpool(
+            limite_ia.devolver,
+            db,
+            user_id,
+            limite_ia.COMPROVANTE,
+            hoje=dia_contado,
+        )
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

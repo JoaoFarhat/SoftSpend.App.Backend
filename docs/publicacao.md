@@ -69,7 +69,7 @@ loja…) ficou no original. A linha que toca o servidor:
 | **HTTPS** | nginx + certbot, `EnforceHTTPSMiddleware`, HSTS | Renovação do certificado falhar sem ninguém notar | Conferir `certbot renew` agendado e um alerta de vencimento. O app já recusa HTTP para `softspend.com.br` |
 | **Disponibilidade** | Uma instância, restart no deploy, `Restart=on-failure` | Queda sem ninguém saber | Alarme simples (CloudWatch ou monitor gratuito batendo em `/health`) avisando por e-mail; IP fixo (Elastic IP); disco e banco com alarme de espaço |
 | **Segredos** | `.env` na EC2, segredos do GitHub | Chave da Apple e da Anthropic são dinheiro | Chaves novas só na produção, nunca as de teste; guardar a `.p8` da Apple com cuidado (download único) |
-| **Limites** | `slowapi` por rota; `TRUST_PROXY` atrás do nginx | A IA é a rota que custa | Já limitada a 20 por minuto por IP; adicionar teto diário por usuário (barato de fazer, protege de abuso, mesmo que a leitura custe centavos) |
+| **Limites** | `slowapi` por rota; `TRUST_PROXY` atrás do nginx; teto diário de IA por usuário persistido em `uso_ia` | A IA é a rota que custa | Já limitada a 20 por minuto por IP e com teto diário por usuário; acompanhar 429 `daily_ai_limit` e custo da Anthropic |
 | **Domínio** | `softspend.com.br` aponta para a API | O site de Termos e Privacidade precisa viver em algum lugar | Servir as duas páginas estáticas pelo próprio nginx (`/privacidade`, `/termos`, `/suporte`); sem custo extra |
 | **Dimensionamento** | Desconhecido | — | Conferir o uso de CPU e memória da EC2 e do MySQL com o `/health` e o CloudWatch; para algumas centenas de usuários o porte pequeno costuma bastar. Só subir de porte com dado |
 

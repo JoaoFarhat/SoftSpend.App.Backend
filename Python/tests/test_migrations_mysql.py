@@ -11,8 +11,8 @@ em `test_data_do_dia.py`, agora pela cadeia inteira do Alembic): sobe o
 schema atual com `Base.metadata.create_all`, carimba `head`, desce para
 `a7c3e9f1b5d2` (a coluna `data_dia` some), insere dias com `data` em várias
 horas UTC, sobe de volta para `head` e confere o `data_dia` calculado pelo
-ramo MySQL. Por fim desce até `e8a2b5c7d9f1` e sobe de novo — cobre as 3
-últimas migrations nos dois sentidos.
+ramo MySQL. Por fim desce até `e8a2b5c7d9f1` e sobe de novo — cobre as
+migrations recentes nos dois sentidos.
 """
 
 import os
@@ -177,15 +177,25 @@ def test_migrations_num_mysql_de_verdade(mysql):
     assert (loja, google_status) == ("apple", "none")
     indices = {i["name"]: i for i in inspect(mysql).get_indexes("assinaturas")}
     assert indices["uix_assinatura_google_purchase_token"]["unique"]
-    assert "google_notificacoes" in inspect(mysql).get_table_names()
+    tabelas = inspect(mysql).get_table_names()
+    assert "google_notificacoes" in tabelas
+    assert "uso_ia" in tabelas
+    assert inspect(mysql).get_pk_constraint("uso_ia")["constrained_columns"] == [
+        "usuario_id",
+        "tipo",
+        "dia",
+    ]
 
-    # Desce só a fase 7 e sobe de novo: a linha da Apple sobrevive.
+    # Desce a assinatura do Google e o uso de IA de uma vez: a linha da
+    # Apple sobrevive quando as duas migrations sobem de novo.
     command.downgrade(config, "c1e5a7b3d9f2")
     colunas_assinatura = {
         coluna["name"] for coluna in inspect(mysql).get_columns("assinaturas")
     }
     assert "loja" not in colunas_assinatura
-    assert "google_notificacoes" not in inspect(mysql).get_table_names()
+    tabelas = inspect(mysql).get_table_names()
+    assert "google_notificacoes" not in tabelas
+    assert "uso_ia" not in tabelas
     command.upgrade(config, "head")
     with mysql.connect() as conexao:
         assert conexao.execute(
@@ -204,8 +214,8 @@ def test_migrations_num_mysql_de_verdade(mysql):
         esperado["sem-data"] = None
     assert _data_dia_por_client_id(mysql) == esperado
 
-    # Ida e volta das 3 últimas migrations (f2c4e6a8b0d2, a7c3e9f1b5d2,
-    # b8e4d2f6a1c3) sem erro; o backfill do data_dia se repete igual.
+    # Ida e volta das migrations depois de `e8a2b5c7d9f1` sem erro; o
+    # backfill do data_dia se repete igual.
     command.downgrade(config, "e8a2b5c7d9f1")
     command.upgrade(config, "head")
 
