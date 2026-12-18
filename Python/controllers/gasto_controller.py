@@ -7,7 +7,8 @@ import filetype
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
 from dtos.gasto import GastoDetalheResponse, GastoResponse, GastoRequest, GastoExtraidoResponse
-from services import gasto_service, limite_ia, ocr_service, storage_service
+from services import gasto_service, leitura_ia, ocr_service, storage_service
+from services.assinatura_service import AssinaturaNecessaria
 from limiter import limiter
 
 logger = logging.getLogger(__name__)
@@ -120,31 +121,32 @@ async def _ler_arquivo(
     dependencies=[Depends(exigir_assinatura)],
 )
 @limiter.limit("20/minute")
-async def extrair_gasto_de_imagem(request: Request, imagem: UploadFile = File(...), user_id: str = Depends(get_current_user_id)):
+async def extrair_gasto_de_imagem(
+    request: Request,
+    imagem: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
     conteudo, mime = await _ler_arquivo(imagem, permitir_pdf=True)
 
-    dia_contado = None
     try:
         # O OCR so aceita imagem, entao um recibo em PDF entra pela primeira
-        # pagina rasterizada.
+        # pagina rasterizada (antes da vaga do dia: arquivo recusado nao gasta).
         if mime == MIME_TYPE_PDF:
             conteudo = await run_in_threadpool(
                 storage_service.pdf_primeira_pagina_para_jpeg, conteudo
             )
 
-        # Teto diário por usuário: depois da validação e da rasterização
-        # (arquivo recusado não gasta cota), antes da chamada ao Claude.
-        dia_contado = limite_ia.contar(user_id, limite_ia.COMPROVANTE)
-        dados = await run_in_threadpool(ocr_service.extrair_gasto_da_imagem, conteudo)
-        return dados
-    except HTTPException:
+        # Assinatura, vaga do dia e devolucao dela ficam no `leitura_ia`;
+        # aqui so a traducao para HTTP.
+        return await run_in_threadpool(
+            leitura_ia.ler, db, user_id, leitura_ia.COMPROVANTE, conteudo
+        )
+    except (HTTPException, AssinaturaNecessaria):
         raise
     except ocr_service.SemRespostaClaude as e:
-        # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
-        # 429, Claude fora do ar, rede ou imagem que não abriu): 422 e a vaga
-        # volta no mesmo dia
-        # do `contar` (a virada UTC pode ter passado durante a chamada).
-        limite_ia.devolver(user_id, limite_ia.COMPROVANTE, hoje=dia_contado)
+        # A leitura nao aconteceu (sem chave, sem credito, fora do ar, rede
+        # ou imagem que nao abriu): 422, e a vaga ja voltou no `leitura_ia`.
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

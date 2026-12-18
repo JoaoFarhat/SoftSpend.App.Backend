@@ -222,6 +222,17 @@ gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e CSV não vão à
 IA). Estourado, a resposta é `429` com `{"error": "daily_ai_limit"}` e
 `request_id`.
 
+Leitura por IA num lugar só (`services/leitura_ia.py`, `docs/arquitetura.md`
+§1): `leitura_ia.ler(db, user_id, tipo, entrada)` confere a assinatura
+(`assinatura_service.exigir_acesso`; sem acesso, 403 sem reservar vaga),
+reserva a vaga (`limite_ia.contar`), chama o leitor do tipo dentro de
+`claude_client.acompanhar()` e, em **qualquer** exceção, devolve a vaga se o
+Claude não atendeu. "Atendeu" = `ler_json` recebeu resposta ou a API recusou
+o pedido (ex.: o 400 de arquivo, que segue gastando a vaga). Os controllers
+só validam o arquivo e traduzem para HTTP; a dependência `exigir_assinatura`
+continua nas rotas para o 403 vir antes da validação. Testes em
+`tests/test_unidade_de_trabalho.py` e `tests/test_limite_ia.py`.
+
 Armazenamento de notas fiscais (`services/storage_service.py`), compatível com
 AWS S3, Cloudflare R2, Supabase Storage e MinIO:
 
@@ -594,6 +605,33 @@ cd ~/SoftSpend/deploy/ec2 && ./setup.sh
 O `certbot` e executado automaticamente quando `DOMAIN` e `CERTBOT_EMAIL` estao
 exportados. Sem eles, o setup instala o nginx mas emite um aviso para voce
 rodar o certbot manualmente.
+
+## Transação: a unidade de trabalho é do caso de uso
+
+`docs/arquitetura.md` §2. Quem confirma é o serviço que a rota chama, não a
+requisição:
+
+- `database.unidade_de_trabalho(db)` (ou `@transacional` no serviço):
+  commit ao sair, rollback em qualquer exceção. Reentrante — serviço dentro
+  de serviço entra na mesma unidade e só a de fora confirma; uma rota que
+  passa por dois serviços grava os dois ou nenhum. Caso de uso composto
+  ganha função própria (`auth_service.cadastrar_e_entrar`,
+  `fatura_service.importar`/`conciliar_importada`/`apagar_importada_do_usuario`,
+  `open_finance_reconciliation_service.confirmar_match_do_usuario`/
+  `remover_match_do_usuario`).
+- Nenhum serviço chama `db.commit()` no meio. Erro que precisa gravar algo
+  (reuso de refresh token revoga as sessões) confirma a unidade e lança
+  depois, fora dela. O que precisa sobreviver ao erro do próprio caso de uso
+  (tentativa do "Esqueci minha senha", limpeza do código vencido) grava em
+  `database.sessao_separada(db)` — que nunca pode esperar trava da principal.
+- `get_db` abre a sessão com `expire_on_commit=False` (a resposta é montada
+  depois do commit, sem reler cada objeto) e não confirma nada. Escrita
+  deixada fora de unidade de trabalho é defeito: em produção ele loga
+  "Escrita fora de unidade de trabalho" e ainda grava; nos testes
+  (`EXIGIR_UNIDADE_DE_TRABALHO`, ligado no `conftest`) responde 500.
+- Para preencher relação só para a resposta, `set_committed_value` (ex.:
+  `open_finance_repository.fatura_com_transacoes`), nunca atribuição.
+- Jobs e o background do Pluggy seguem com sessão e commit próprios.
 
 ## Deduplicação e `client_id`
 

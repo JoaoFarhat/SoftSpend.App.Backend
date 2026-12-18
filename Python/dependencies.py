@@ -47,5 +47,4 @@ def exigir_assinatura(
     Só vai em criar ciclo, ler comprovante com IA, ler fatura e exportar.
     Com `BILLING_ENFORCEMENT` desligado (padrão), nunca bloqueia.
     """
-    if not assinatura_service.tem_acesso(db, user_id):
-        raise assinatura_service.AssinaturaNecessaria()
+    assinatura_service.exigir_acesso(db, user_id)

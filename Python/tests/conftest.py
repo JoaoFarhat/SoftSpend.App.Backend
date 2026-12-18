@@ -4,6 +4,17 @@ import sys
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def unidade_de_trabalho_estrita(monkeypatch):
+    """Nos testes, o `get_db` de verdade recusa escrita deixada fora de
+    unidade de trabalho (em produção ele só loga e grava). Vale para os
+    testes que usam o `get_db` real; os que trocam o `get_db` por um
+    próprio não passam por essa conferência."""
+    import database
+
+    monkeypatch.setattr(database, "EXIGIR_UNIDADE_DE_TRABALHO", True)
+
+
 @pytest.fixture
 def importar_main(monkeypatch):
     """Reimporta `main` com OPEN_FINANCE_ENABLED ligada/desligada.
