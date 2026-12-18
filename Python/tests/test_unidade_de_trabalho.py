@@ -17,7 +17,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from claude_falso import ClienteClaudeFalso, erro_rede
@@ -97,6 +97,18 @@ def ambiente(monkeypatch, tmp_path):
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
 
     engine = create_engine(f"sqlite:///{tmp_path}/uow.db")
+
+    # Receita do SQLAlchemy para SAVEPOINT no pysqlite: sem ela o driver não
+    # abre a transação antes do SAVEPOINT e o RELEASE confirma tudo (o
+    # rollback depois não desfaz nada), coisa que o MySQL não faz.
+    @event.listens_for(engine, "connect")
+    def _sem_begin_implicito(dbapi_conn, _registro):
+        dbapi_conn.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin_explicito(conn):
+        conn.exec_driver_sql("BEGIN")
+
     database.Base.metadata.create_all(engine)
     fabrica = sessionmaker(bind=engine)
     # O `get_db` de verdade, com a sessão no SQLite do teste.
