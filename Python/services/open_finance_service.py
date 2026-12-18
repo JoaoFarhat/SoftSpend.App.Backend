@@ -179,6 +179,11 @@ async def criar_connect_token(
     oauth_redirect_uri: str | None = None,
     avoid_duplicates: bool = False,
 ) -> str:
+    if item_id:
+        owner_id = await run_in_threadpool(_buscar_user_id_conexao, item_id)
+        if owner_id != client_user_id:
+            raise PluggyRequestError(404, "Item do Pluggy não encontrado")
+
     if not _pluggy_configurado():
         raise PluggyRequestError(503, "Credenciais do Pluggy não configuradas")
 

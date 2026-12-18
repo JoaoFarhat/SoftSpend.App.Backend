@@ -251,7 +251,12 @@ Open Finance com Pluggy (`services/open_finance_service.py`):
 A importação roda em background nos eventos `item/created`, `item/updated`,
 `transactions/created` e `transactions/updated`. Também existe sincronização
 manual em `POST /api/open-finance/items/{item_id}/sync`, que valida o
-`clientUserId` do Item contra o usuário autenticado. O app pode consultar:
+`clientUserId` do Item contra o usuário autenticado.
+`POST /api/connect-token` com `itemId` exige uma conexão gravada daquele
+item para o usuário autenticado; item inexistente ou de outra conta recebe o
+mesmo 404, sem chamar o Pluggy. O `upsert_conexao` nunca troca o dono de uma
+conexão gravada: divergência de usuário interrompe a importação e sai em log.
+O app pode consultar:
 
 - `GET /api/open-finance/connections`
 - `GET /api/open-finance/cards`
