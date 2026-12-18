@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 import filetype
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
-from dtos.gasto import GastoResponse, GastoRequest, GastoExtraidoResponse
+from dtos.gasto import GastoDetalheResponse, GastoResponse, GastoRequest, GastoExtraidoResponse
 from services import gasto_service, limite_ia, ocr_service, storage_service
 from limiter import limiter
 
@@ -25,6 +25,12 @@ TAMANHO_MAXIMO_IMAGEM_COMPROVANTE = TAMANHO_MAXIMO_PDF
 @limiter.limit("300/minute")
 def criar_gasto(request: Request, dia_id: int, gasto: GastoRequest, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
     return gasto_service.criar_gasto(db, dia_id, gasto, user_id)
+
+
+@router.get("/gastos/{gasto_id}", response_model=GastoDetalheResponse)
+@limiter.limit("60/minute")
+def buscar_gasto(request: Request, gasto_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+    return gasto_service.buscar_gasto(db, gasto_id, user_id)
 
 
 @router.put("/gastos/{gasto_id}", response_model=GastoResponse)

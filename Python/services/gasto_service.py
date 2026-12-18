@@ -153,6 +153,10 @@ def _travar_gasto(db: Session, gasto_id: int, user_id: str, novo_dia_id: int | N
     )
 
 
+def buscar_gasto(db: Session, gasto_id: int, user_id: str):
+    return _buscar_gasto_do_usuario(db, gasto_id, user_id)
+
+
 def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, user_id: str):
     gasto, dias = _travar_gasto(db, gasto_id, user_id, gasto_request.dia_id)
 

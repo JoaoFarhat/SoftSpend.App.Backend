@@ -13,7 +13,7 @@ class GastoResponse(BaseModel):
     titulo: str
     valor: Dinheiro
     categoria: Categoria
-    comprovante_url: Optional[str] = None
+    tem_comprovante: bool = False
     open_finance_status: str = "PENDENTE"
     open_finance_match: Optional[ExpenseTransactionMatchResponse] = None
     moeda_original: Optional[str] = None
@@ -21,3 +21,7 @@ class GastoResponse(BaseModel):
     cotacao: Optional[Cotacao] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class GastoDetalheResponse(GastoResponse):
+    comprovante_url: Optional[str] = None

@@ -639,8 +639,10 @@ Migrations relacionadas:
 ## Notas fiscais (comprovantes)
 
 O banco guarda apenas `gastos_dia.comprovante_key`; os bytes ficam no bucket.
-`GastoResponse.comprovante_url` é resolvida na serialização pela property
-`Gasto.comprovante_url`.
+`GastoResponse` expõe só `tem_comprovante`, para que ciclo, dia e resumo não
+assinem uma URL por gasto. A URL assinada sai apenas em
+`GET /gastos/{gasto_id}`, cujo `GastoDetalheResponse` resolve
+`comprovante_url` pela property `Gasto.comprovante_url` uma única vez.
 
 O upload sempre acontece **depois** que o gasto existe (a key deriva do id do
 gasto), o que evita objetos órfãos no bucket. Fluxos suportados no app:
