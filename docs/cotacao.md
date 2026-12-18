@@ -41,9 +41,11 @@ minuto** e **não** exige assinatura.
    pulados. Se o dia útil não tiver fechamento PTAX (feriado ou dia ainda
    sem fechamento), a data recua até o dia exatamente 7 dias antes.
 3. Cada consulta usa `CotacaoMoedaDia` no host oficial
-   `https://olinda.bcb.gov.br`, com timeout de 5 segundos e
+   `https://olinda.bcb.gov.br`, com timeout de no máximo 5 segundos e
    `follow_redirects=False`. O host não é configurável e redirecionamento
-   não é seguido.
+   não é seguido. A busca inteira tem teto de 15 segundos; estourado ele,
+   a resposta é a mesma de Banco Central indisponível (com fallback para a
+   cotação guardada, se houver).
 4. Pela documentação do Olinda, `tipoBoletim` pode ser `"Abertura"`,
    `"Intermediário"`, `"Fechamento Interbancário"` ou `"Fechamento"`; só
    `"Fechamento"` é a PTAX. Como o recurso `CotacaoMoedaDia` também devolve
