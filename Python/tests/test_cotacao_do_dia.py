@@ -347,6 +347,26 @@ def test_feriado_passado_fica_marcado_e_nao_volta_ao_banco_central(
     assert len(bc.chamadas) == 2
 
 
+def test_404_de_dia_recente_nao_vira_marca(client, bc, banco, monkeypatch):
+    """Ontem com 404 (atraso ou falha passageira) não fica vazio para sempre."""
+    _hoje(monkeypatch, 2026, 12, 18)
+    bc.publicar(date(2026, 12, 18))
+    bc.publicar(date(2026, 12, 16))
+    # 17/12 ainda não respondeu.
+
+    r = client.get("/cotacao/USD", params={"data": "2026-12-17"})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["data_cotacao"] == "2026-12-16"
+    assert _linhas(banco, date(2026, 12, 17)) == []
+
+    # Passada a memória curta, o arquivo de 17/12 apareceu e é usado.
+    cotacao_service.limpar_cache()
+    bc.publicar(date(2026, 12, 17))
+    depois = client.get("/cotacao/USD", params={"data": "2026-12-17"})
+    assert depois.json()["data_cotacao"] == "2026-12-17"
+
+
 @pytest.mark.parametrize(
     "moeda,params",
     [
