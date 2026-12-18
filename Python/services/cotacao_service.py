@@ -35,8 +35,11 @@ TIMEOUT_SEGUNDOS = 5.0
 RECUO_MAXIMO_DIAS = 7
 # Mesmo limite do `data_local` do dia (±5 anos).
 ANTIGUIDADE_MAXIMA = timedelta(days=5 * 366)
-# Hoje sem boletim fica lembrado em memória por este tempo, para cada
-# pedido da manhã não ir ao Banco Central só para ouvir 404 de novo.
+# Dia recente sem boletim (hoje e os 2 dias antes) nunca vira marca no
+# banco: o boletim pode sair mais tarde ou o 404 pode ser passageiro. Fica
+# só lembrado em memória por este tempo, para cada pedido da manhã não ir
+# ao Banco Central só para ouvir 404 de novo.
+DIAS_SEM_MARCA = 2
 HOJE_SEM_BOLETIM_VALIDADE = timedelta(minutes=10)
 FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
 CASAS_VENDA = Decimal("0.00000001")
@@ -88,12 +91,12 @@ def limpar_cache() -> None:
         _hoje_sem_boletim.clear()
 
 
-def _lembrar_hoje_sem_boletim(dia: date) -> None:
+def _lembrar_recente_sem_boletim(dia: date) -> None:
     with _lock:
         _hoje_sem_boletim[dia] = _agora()
 
 
-def _hoje_ainda_sem_boletim(dia: date) -> bool:
+def _recente_ainda_sem_boletim(dia: date) -> bool:
     with _lock:
         visto = _hoje_sem_boletim.get(dia)
     if visto is None:
@@ -256,16 +259,17 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
             # O arquivo do dia já está aqui e não tem a moeda.
             gravar_marcas()
             raise SemCotacao()
-        if dia == hoje and _hoje_ainda_sem_boletim(dia):
+        recente = dia >= hoje - timedelta(days=DIAS_SEM_MARCA)
+        if recente and _recente_ainda_sem_boletim(dia):
             continue
 
         _encerrar_transacao(db)
         vendas = baixar_fechamento(dia)
         if vendas is None:
-            if dia < hoje:
-                marcas_pendentes.append(dia)
+            if recente:
+                _lembrar_recente_sem_boletim(dia)
             else:
-                _lembrar_hoje_sem_boletim(dia)
+                marcas_pendentes.append(dia)
             continue
 
         gravar_marcas()

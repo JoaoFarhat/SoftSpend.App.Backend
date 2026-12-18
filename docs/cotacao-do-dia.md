@@ -42,11 +42,12 @@ gasto em moeda estrangeira. Substitui a versão que consultava o Olinda
 5. **Guardado no banco.** Cada arquivo baixado vai inteiro para
    `cotacoes_dia` (uma linha por moeda), então o segundo pedido do mesmo
    dia — da mesma moeda ou de outra — não chama o Banco Central. Um dia útil
-   que já passou e não teve arquivo vira uma linha de marca
+   de 3 ou mais dias atrás que não teve arquivo vira uma linha de marca
    (`moeda = '---'`, `venda` nula) e também não é consultado de novo.
-6. **Hoje nunca é marcado como vazio.** O boletim de hoje pode sair mais
-   tarde. Sem ele, a rota devolve o último dia útil anterior e só lembra
-   por 10 minutos, em memória, que hoje ainda não tinha arquivo.
+6. **Hoje (e os 2 dias antes) nunca são marcados como vazios.** O boletim
+   pode sair mais tarde, ou o 404 pode ser passageiro. Sem ele, a rota
+   devolve o último dia útil anterior e só lembra por 10 minutos, em
+   memória, que aquele dia ainda não tinha arquivo.
 7. **Moeda que falta no arquivo.** Se o arquivo do dia encontrado não traz
    a moeda (ou se não há arquivo nenhum nos 7 dias): `404`
    `{"error": "sem_cotacao"}`. A taxa que arredondada a 6 casas daria zero
