@@ -244,9 +244,17 @@ Open Finance com Pluggy (`services/open_finance_service.py`):
 | `PLUGGY_CLIENT_ID` | — | Credencial da aplicação no Pluggy; sem ela `/api/connect-token` responde 503 |
 | `PLUGGY_CLIENT_SECRET` | — | Segredo da aplicação no Pluggy; somente no backend |
 | `PLUGGY_API_URL` | `https://api.pluggy.ai` | Base URL da API |
-| `PLUGGY_WEBHOOK_URL` | — | URL pública HTTPS enviada no connect token; deve apontar para `/api/webhooks/pluggy` |
-| `PLUGGY_WEBHOOK_SECRET` | — | **Obrigatória** para habilitar o webhook; use no header `X-Pluggy-Webhook-Secret` ao registrar o webhook pela API do Pluggy ou como `?token=` em `PLUGGY_WEBHOOK_URL` |
+| `PLUGGY_WEBHOOK_SECRET` | — | **Obrigatória** para habilitar o webhook; cadastre no Dashboard do Pluggy como valor do header `X-Pluggy-Webhook-Secret` |
 | `PLUGGY_TIMEOUT_SECONDS` | `10` | Timeout das chamadas HTTP ao Pluggy |
+
+O webhook precisa ser cadastrado no Dashboard do Pluggy com URL pública
+`https://<domínio>/api/webhooks/pluggy` e o segredo no header
+`X-Pluggy-Webhook-Secret`. O servidor aceita o segredo **somente nesse
+cabeçalho**; `?token=` não é aceito porque query string vai para access logs.
+Um `webhookUrl` em Item/Connect Token não envia headers customizados, então o
+backend não envia mais `webhookUrl` no connect token e `PLUGGY_WEBHOOK_URL`
+saiu de uso. Se algum ambiente já usou `?token=`, trate o valor como vazado e
+gere um segredo novo ao cadastrar o header.
 
 A importação roda em background nos eventos `item/created`, `item/updated`,
 `transactions/created` e `transactions/updated`. Também existe sincronização

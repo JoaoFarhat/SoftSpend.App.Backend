@@ -369,7 +369,7 @@ def test_pluggy_webhook_rejects_invalid_secret(importar_main, monkeypatch):
     assert response.status_code == 401
 
 
-def test_pluggy_webhook_accepts_secret_in_url_token(importar_main, monkeypatch):
+def test_pluggy_webhook_rejects_url_token_without_header(importar_main, monkeypatch):
     from services import open_finance_service
 
     app = importar_main(habilitado=True).app
@@ -388,8 +388,8 @@ def test_pluggy_webhook_accepts_secret_in_url_token(importar_main, monkeypatch):
         json={"event": "item/updated", "eventId": "event-2", "itemId": "item-1"},
     )
 
-    assert response.status_code == 200
-    assert eventos[0]["event"] == "item/updated"
+    assert response.status_code == 401
+    assert eventos == []
 
 
 def test_pluggy_webhook_accepts_dashboard_probe_with_empty_body(importar_main, monkeypatch):
@@ -399,12 +399,67 @@ def test_pluggy_webhook_accepts_dashboard_probe_with_empty_body(importar_main, m
     client = TestClient(app)
 
     response = client.post(
-        "/api/webhooks/pluggy?token=webhook-secret",
-        headers={"Content-Type": "application/json"},
+        "/api/webhooks/pluggy",
+        headers={
+            "Content-Type": "application/json",
+            "X-Pluggy-Webhook-Secret": "webhook-secret",
+        },
     )
 
     assert response.status_code == 200
     assert response.json() == {"received": True, "ignored": "empty_body"}
+
+
+def test_connect_token_nao_envia_webhook_url(monkeypatch):
+    from services import open_finance_service
+
+    chamadas = []
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+            self.status_code = 200
+            self.request = None
+
+        def json(self):
+            return self.payload
+
+    class FakeAsyncClient:
+        def __init__(self, base_url, timeout):
+            self.base_url = base_url
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, path, json=None, headers=None):
+            chamadas.append({"path": path, "json": json})
+            if path == "/auth":
+                return Response({"apiKey": "api-key"})
+            if path == "/connect_token":
+                return Response({"accessToken": "connect-token"})
+            raise AssertionError(f"Path inesperado: {path}")
+
+    monkeypatch.setenv("PLUGGY_CLIENT_ID", "client-id")
+    monkeypatch.setenv("PLUGGY_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv(
+        "PLUGGY_WEBHOOK_URL",
+        "https://softspend.com.br/api/webhooks/pluggy?token=webhook-secret",
+    )
+    monkeypatch.setattr(
+        open_finance_service, "_api_key_cache", {"key": None, "expires_at": None}
+    )
+    monkeypatch.setattr(open_finance_service.httpx, "AsyncClient", FakeAsyncClient)
+
+    token = asyncio.run(open_finance_service.criar_connect_token("user-1"))
+
+    assert token == "connect-token"
+    connect_token = next(
+        chamada for chamada in chamadas if chamada["path"] == "/connect_token"
+    )
+    assert "webhookUrl" not in connect_token["json"]["options"]
 
 
 def test_connect_token_uses_authenticated_user(importar_main, monkeypatch):
