@@ -144,8 +144,9 @@ Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
   primeiro; só baixa o que falta, **depois de encerrar a transação**
   (commit), com `httpx`, 5 s e sem redirecionamento. Grava o arquivo
   inteiro num savepoint (`IntegrityError` no único = outro pedido gravou
-  antes; segue). Feriado passado vira linha `moeda = '---'`; hoje nunca é
-  marcado (só 10 min em memória). Falha da fonte: nada desta consulta é
+  antes; segue). Dia útil sem arquivo de 3+ dias atrás vira linha
+  `moeda = '---'`; hoje e os 2 dias antes nunca são marcados (só 10 min em
+  memória, contra 404 passageiro ou boletim atrasado). Falha da fonte: nada desta consulta é
   gravado.
 - Testes em `tests/test_cotacao_do_dia.py`, com Banco Central falso e a
   amostra real `tests/fechamento_20261217.csv`.
