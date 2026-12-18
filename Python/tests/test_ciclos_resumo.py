@@ -330,3 +330,49 @@ def test_resumo_antes_de_zero_da_422(ambiente):
     client = ambiente.como(USER_A)
     response = client.get("/usuario/ciclos/resumo", params={"antes_de": 0})
     assert response.status_code == 422
+
+
+def test_resumo_limit_20_pagina_e_padrao_1000_devolve_tudo(ambiente):
+    client = ambiente.como(USER_A)
+    ciclos = [_criar_ciclo(client, f"Viagem {i}") for i in range(25)]
+    esperados = [c["id"] for c in reversed(ciclos)]
+
+    primeira = client.get("/usuario/ciclos/resumo", params={"limit": 20})
+    assert primeira.status_code == 200
+    ids_primeira = [c["id"] for c in primeira.json()]
+    assert ids_primeira == esperados[:20]
+    assert ids_primeira == sorted(ids_primeira, reverse=True)
+
+    proximo = primeira.headers.get("X-Proximo-Antes-De")
+    assert proximo == str(ids_primeira[-1])
+
+    segunda = client.get(
+        "/usuario/ciclos/resumo", params={"antes_de": proximo, "limit": 20}
+    )
+    assert segunda.status_code == 200
+    ids_segunda = [c["id"] for c in segunda.json()]
+    assert ids_segunda == esperados[20:]
+    assert len(ids_segunda) == 5
+    assert ids_segunda == sorted(ids_segunda, reverse=True)
+    assert "X-Proximo-Antes-De" not in segunda.headers
+
+    sem_limit = client.get("/usuario/ciclos/resumo")
+    assert sem_limit.status_code == 200
+    assert [c["id"] for c in sem_limit.json()] == esperados
+    assert "X-Proximo-Antes-De" not in sem_limit.headers
+
+
+def test_resumo_cabecalho_nao_sai_quando_a_pagina_cheia_e_a_ultima(ambiente):
+    client_b = ambiente.como(USER_B)
+    for i in range(3):
+        _criar_ciclo(client_b, f"Viagem de outro usuario {i}")
+
+    client_a = ambiente.como(USER_A)
+    for i in range(2):
+        _criar_ciclo(client_a, f"Viagem {i}")
+
+    response = client_a.get("/usuario/ciclos/resumo", params={"limit": 2})
+
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+    assert "X-Proximo-Antes-De" not in response.headers

@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 import models
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -6,6 +8,12 @@ from dtos.tipos import MOEDA_PADRAO
 from repositories import ciclo_repository
 from services import assinatura_service
 from fastapi import HTTPException
+
+
+@dataclass(frozen=True)
+class PaginaResumoCiclos:
+    ciclos: list[models.Ciclo]
+    proximo_antes_de: int | None
 
 
 def montar_ciclo(ciclo: CicloRequest) -> models.Ciclo:
@@ -54,7 +62,13 @@ def criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
 
 
 def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
-    return ciclo_repository.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+    ciclos = ciclo_repository.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+    proximo_antes_de = None
+    if len(ciclos) == limit and ciclos:
+        ultimo_id = ciclos[-1].id
+        if ciclo_repository.existe_ciclo_antes_de(db, user_id, ultimo_id):
+            proximo_antes_de = ultimo_id
+    return PaginaResumoCiclos(ciclos=ciclos, proximo_antes_de=proximo_antes_de)
 
 
 def get_user_ciclo_by_id(db: Session, ciclo_id: int, user_id: str):
