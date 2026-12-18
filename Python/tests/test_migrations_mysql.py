@@ -228,6 +228,48 @@ def test_migrations_num_mysql_de_verdade(mysql):
         ).scalar()
     assert versao == _head_atual()
 
+    _pluggy_eventos_com_skip_locked(mysql, config)
+
+
+def _pluggy_eventos_com_skip_locked(mysql, config):
+    """e5b7c9d1f3a4: a tabela vai e volta, e o `SKIP LOCKED` pula o travado.
+
+    Fica dentro do teste acima porque o fixture `mysql` não roda duas vezes
+    no mesmo banco (o `CREATE INDEX ciclo_id` repetido dá 1061).
+    """
+    from datetime import datetime
+
+    from sqlalchemy.orm import sessionmaker
+
+    from services import pluggy_eventos_service as svc
+
+    command.downgrade(config, "d3f7b1c5e9a2")
+    assert "pluggy_eventos" not in inspect(mysql).get_table_names()
+    command.upgrade(config, "head")
+    assert "pluggy_eventos" in inspect(mysql).get_table_names()
+
+    agora = datetime(2026, 12, 18, 12, 0, 0)
+    fabrica = sessionmaker(bind=mysql)
+    for event_id in ("ev-0", "ev-1"):
+        with fabrica() as db:
+            corpo = f'{{"event": "item/updated", "eventId": "{event_id}"}}'.encode()
+            assert svc.registrar(
+                db, {"event": "item/updated", "eventId": event_id}, corpo, agora
+            )
+    with fabrica() as db:
+        assert not svc.registrar(
+            db, {"event": "item/updated", "eventId": "ev-0"}, b"{}", agora
+        )
+
+    with fabrica() as a, fabrica() as b:
+        # `a` trava o primeiro e não faz commit; `b` pula para o segundo.
+        primeiro = svc._candidato(a, agora)
+        segundo = svc._candidato(b, agora)
+        assert primeiro is not None and segundo is not None
+        assert primeiro != segundo
+        a.rollback()
+        b.rollback()
+
 
 def test_head_atual_e_uma_so_e_nao_e_pai_de_ninguem():
     """Roda sem MySQL: o head é único e fecha a cadeia de versions/."""

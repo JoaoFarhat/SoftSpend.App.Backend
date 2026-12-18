@@ -103,6 +103,12 @@ Cadeia de migrations:
     `google_notificacoes` (`message_id` único). Sem ela, qualquer rota
     autenticada que olhe a assinatura falha com `Unknown column
     'assinaturas.loja'`. O downgrade apaga só os dados do Google.
+16. `e5b7c9d1f3a4` — tabela `pluggy_eventos` (eventos do webhook do Pluggy
+    gravados antes da resposta; `event_id` único, índice
+    `(status, proxima_tentativa)`). Sem ela, `POST /api/webhooks/pluggy`
+    responde 500 com `Table 'softspend.pluggy_eventos' doesn't exist` (o
+    Pluggy reenvia) e o worker só loga o erro. Só importa com
+    `OPEN_FINANCE_ENABLED=true`. O downgrade apaga a tabela.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -248,7 +254,27 @@ Open Finance com Pluggy (`services/open_finance_service.py`):
 | `PLUGGY_WEBHOOK_SECRET` | — | **Obrigatória** para habilitar o webhook; use no header `X-Pluggy-Webhook-Secret` ao registrar o webhook pela API do Pluggy ou como `?token=` em `PLUGGY_WEBHOOK_URL` |
 | `PLUGGY_TIMEOUT_SECONDS` | `10` | Timeout das chamadas HTTP ao Pluggy |
 
-A importação roda em background nos eventos `item/created`, `item/updated`,
+O webhook grava antes de responder (`services/pluggy_eventos_service.py`,
+tabela `pluggy_eventos`): valida o segredo, grava o corpo cru com o
+`eventId` (único; sem ele, o sha256 do corpo) e só responde 200 depois do
+commit — reenvio responde `{"received": true, "duplicate": true}` sem gravar;
+falha do banco dá 500 e o Pluggy reenvia. Um worker no mesmo processo
+(ligado no `lifespan` do `main.py` só com `OPEN_FINANCE_ENABLED=true`) pega
+um evento por vez (`SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE`
+condicional para `processando` com `travado_ate` de 10 min: dois workers
+nunca pegam o mesmo), chama `open_finance_service.processar_evento` e marca
+`feito`; na falha, `falhou` com `proxima_tentativa` em 30 s, 1 min, 2 min…
+até 1 h, no máximo 10 tentativas (`proxima_tentativa` nula = desistiu; 4xx
+do Pluggy fora 408/429, `ItemSemUsuario` e payload inválido desistem na
+hora). Ao subir, o worker roda na hora e pega os pendentes; evento
+interrompido por desligamento volta a `pendente`, e o de um processo que
+morreu volta quando a trava vence. `feito` com mais de 30 dias é apagado.
+`processar_evento` e `_sincronizar_item_com_log` relançam a falha (antes
+engoliam). Evento antigo reprocessado depois de um novo pode regravar um
+status de item velho (`item/error` depois de `item/updated`); a próxima
+sincronização corrige. Testes em `tests/test_pluggy_eventos.py`.
+
+A importação roda pelo worker nos eventos `item/created`, `item/updated`,
 `transactions/created` e `transactions/updated`. Também existe sincronização
 manual em `POST /api/open-finance/items/{item_id}/sync`, que valida o
 `clientUserId` do Item contra o usuário autenticado. O app pode consultar:
