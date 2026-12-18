@@ -61,7 +61,7 @@ def criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
         return existente
 
 
-def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
+def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 20):
     ciclos = ciclo_repository.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
     proximo_antes_de = None
     if len(ciclos) == limit and ciclos:

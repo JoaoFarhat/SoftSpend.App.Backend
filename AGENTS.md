@@ -147,15 +147,14 @@ Greenwich — por isso:
 ## Resumo das viagens (servidor)
 
 `GET /usuario/ciclos/resumo` devolve os ciclos do usuário em `id` desc,
-com dias, gastos e vínculos, e aceita `limit` (1–1000, padrão 1000),
-`skip` e o cursor `antes_de` (`id < antes_de`). O corpo continua uma lista
-para não quebrar os apps publicados. Quando existe página seguinte, a
-resposta traz `X-Proximo-Antes-De` com o id do último ciclo da página; o
-cliente manda esse valor em `antes_de` (com `skip=0`) na próxima chamada.
-Sem o cabeçalho, acabou — inclusive numa última página cheia, porque o
-servidor faz uma consulta de existência em vez de inferir pelo tamanho. O
-padrão 1000 é propositalmente compatível; baixá-lo depende de decisão de
-produto sobre os apps publicados. Testes em `tests/test_ciclos_resumo.py`.
+com dias, gastos e vínculos, e aceita `limit` (1–1000, padrão 20), `skip`
+e o cursor `antes_de` (`id < antes_de`). O corpo continua uma lista.
+Quando existe página seguinte, a resposta traz `X-Proximo-Antes-De` com o
+id do último ciclo da página; o cliente manda esse valor em `antes_de`
+(com `skip=0`) na próxima chamada. Sem o cabeçalho, acabou — inclusive
+numa última página cheia, porque o servidor faz uma consulta de existência
+em vez de inferir pelo tamanho. Acima do padrão só com `limit` explícito.
+Testes em `tests/test_ciclos_resumo.py`.
 
 ## Isolamento por usuário (UUID)
 
