@@ -91,7 +91,14 @@ def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id:
         if dia.client_id and dia.client_id in dias_existentes:
             novos_dias.append(dias_existentes[dia.client_id])
             continue
-        novo = models.Dia(client_id=dia.client_id, data=dia.data, data_dia=_data_dia(dia), saldo=ciclo.diaria, ciclo_id=ciclo_id)
+        novo = models.Dia(
+            client_id=dia.client_id,
+            data=dia.data,
+            data_dia=_data_dia(dia),
+            saldo=ciclo.diaria,
+            ciclo_id=ciclo_id,
+            gastos=[],
+        )
         novos_dias.append(novo)
         if dia.client_id:
             dias_existentes[dia.client_id] = novo
