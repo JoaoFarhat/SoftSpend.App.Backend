@@ -66,10 +66,25 @@ def _rotulo_categoria(categoria) -> str:
     return ROTULOS_CATEGORIA.get(nome, nome.title() if nome else "-")
 
 
-def _moeda(valor: Decimal | None) -> str:
+SIMBOLOS_MOEDA = {
+    "BRL": "R$",
+    "USD": "US$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+}
+
+
+def _numero_ptbr(valor: Decimal | None, casas: int = 2, cortar_zeros: bool = False) -> str:
     """Formata em pt-BR sem depender de locale instalado no sistema."""
     numero = Decimal(valor or 0)
-    inteiro, _, centavos = f"{numero:.2f}".partition(".")
+    texto = f"{numero:.{casas}f}"
+    if cortar_zeros:
+        texto = texto.rstrip("0").rstrip(".")
+        if len(texto.partition(".")[2]) < 2:
+            texto = f"{numero:.2f}"
+
+    inteiro, _, fracao = texto.partition(".")
     negativo = inteiro.startswith("-")
     inteiro = inteiro.lstrip("-")
 
@@ -79,7 +94,27 @@ def _moeda(valor: Decimal | None) -> str:
         inteiro = inteiro[:-3]
     grupos.insert(0, inteiro)
 
-    return f"{'-' if negativo else ''}R$ {'.'.join(grupos)},{centavos}"
+    saida = f"{'-' if negativo else ''}{'.'.join(grupos)}"
+    return f"{saida},{fracao}" if fracao else saida
+
+
+def _moeda(valor: Decimal | None) -> str:
+    numero = _numero_ptbr(valor)
+    return "-R$ " + numero[1:] if numero.startswith("-") else "R$ " + numero
+
+
+def _texto_moeda_original(gasto: models.Gasto) -> str | None:
+    if (
+        not gasto.moeda_original
+        or gasto.valor_original is None
+        or gasto.cotacao is None
+    ):
+        return None
+
+    simbolo = SIMBOLOS_MOEDA.get(gasto.moeda_original, gasto.moeda_original)
+    valor = _numero_ptbr(gasto.valor_original)
+    cotacao = _numero_ptbr(gasto.cotacao, casas=6, cortar_zeros=True)
+    return f"{simbolo} {valor} a {cotacao}"
 
 
 def _data(valor: date | None) -> str:
@@ -97,13 +132,27 @@ def _celula_csv(valor: str | None) -> str:
     return "'" + valor if valor.startswith(_INICIOS_FORMULA) else valor
 
 
-def _valor_csv(valor) -> str:
+def _valor_csv(valor, casas: int = 2) -> str:
     """Dinheiro com virgula decimal e sem separador de milhar ("1500,50").
 
     O arquivo abre no Excel em pt-BR, onde "25.50" nao e numero: a coluna
     viraria texto e a soma daria zero.
     """
-    return f"{Decimal(valor or 0):.2f}".replace(".", ",")
+    return f"{Decimal(valor or 0):.{casas}f}".replace(".", ",")
+
+
+def _campos_moeda_csv(gasto: models.Gasto) -> list[str]:
+    if (
+        not gasto.moeda_original
+        or gasto.valor_original is None
+        or gasto.cotacao is None
+    ):
+        return ["", "", ""]
+    return [
+        _celula_csv(gasto.moeda_original),
+        _valor_csv(gasto.valor_original),
+        _valor_csv(gasto.cotacao, casas=6),
+    ]
 
 
 def _dias_ordenados(ciclo: models.Ciclo) -> list[models.Dia]:
@@ -146,7 +195,10 @@ def gerar_csv(ciclo: models.Ciclo) -> bytes:
     writer.writerow(["Gasto total", _valor_csv(ciclo.gasto_total)])
     writer.writerow(["Diária", _valor_csv(ciclo.diaria)])
     writer.writerow([])
-    writer.writerow(["Data", "Saldo do dia", "Título", "Categoria", "Valor", "Tem comprovante"])
+    writer.writerow([
+        "Data", "Saldo do dia", "Título", "Categoria", "Valor", "Tem comprovante",
+        "Moeda", "Valor original", "Cotação",
+    ])
 
     for dia in _dias_ordenados(ciclo):
         saldo = _valor_csv(dia.saldo)
@@ -158,7 +210,7 @@ def gerar_csv(ciclo: models.Ciclo) -> bytes:
                 _rotulo_categoria(gasto.categoria),
                 _valor_csv(gasto.valor),
                 "sim" if gasto.comprovante_key else "não",
-            ])
+            ] + _campos_moeda_csv(gasto))
 
     return buffer.getvalue().encode("utf-8-sig")
 
@@ -179,6 +231,14 @@ def _baixar_thumbs(ciclo: models.Ciclo) -> dict[str, bytes]:
         resultados = pool.map(storage_service.carregar_thumb, keys)
 
     return {key: dados for key, dados in zip(keys, resultados) if dados}
+
+
+def _celula_valor(gasto: models.Gasto, estilos) -> Paragraph:
+    texto = _moeda(gasto.valor)
+    original = _texto_moeda_original(gasto)
+    if original:
+        texto += f'<br/><font size="6" color="#666666">{escape(original)}</font>'
+    return Paragraph(texto, estilos["valor"])
 
 
 def _celula_comprovante(gasto: models.Gasto, thumbs: dict[str, bytes], modo: str, estilos):
@@ -310,7 +370,7 @@ def gerar_pdf(
                 Paragraph(_data(data_do_dia(dia)), estilos["celula"]),
                 Paragraph(escape(gasto.titulo or "-"), estilos["celulaNegrito"]),
                 Paragraph(rotulo, estilos["celula"]),
-                Paragraph(_moeda(gasto.valor), estilos["valor"]),
+                _celula_valor(gasto, estilos),
                 _celula_comprovante(gasto, thumbs, comprovantes, estilos),
             ])
 

@@ -55,7 +55,7 @@ async def ler_fatura(
             # A viagem é conferida antes de ler o arquivo e chamar a IA:
             # um ciclo apagado em outro aparelho (ou de outro usuário)
             # termina em 404 sem gastar a leitura diária nem a chamada ao
-            # Gemini. O `marcar_previa` repete a checagem ao marcar a prévia.
+            # Claude. O `marcar_previa` repete a checagem ao marcar a prévia.
             ciclo = await run_in_threadpool(
                 ciclo_repository.get_user_ciclo_by_id,
                 db,
@@ -86,7 +86,8 @@ async def ler_fatura(
             )
         return lida
     except ErroFaturaSemResposta as exc:
-        # A chamada não teve resposta do Gemini: a vaga volta no mesmo dia
+        # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
+        # 429, Claude fora do ar ou rede): 503 e a vaga volta no mesmo dia
         # do `contar` (a virada UTC pode ter passado durante a chamada).
         limite_ia.devolver(user_id, limite_ia.FATURA, hoje=dia_contado)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)

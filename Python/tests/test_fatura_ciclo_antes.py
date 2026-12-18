@@ -1,10 +1,10 @@
 """O `ciclo_id` do POST /api/faturas/ler é conferido antes de ler o arquivo.
 
 Antes o ciclo só era checado no `marcar_previa`, depois do upload, do
-`limite_ia.contar` e da chamada ao Gemini: uma viagem apagada em outro
-aparelho (ou de outro usuário) gastava 1 das 10 leituras do dia e uma
+`limite_ia.contar` e da chamada à IA: uma viagem apagada em outro
+aparelho (ou de outro usuário) gastava 1 das leituras do dia e uma
 chamada paga para terminar em 404. Agora a rota responde 404 no começo e
-o `marcar_previa` segue como segunda barreira. O Gemini é substituído
+o `marcar_previa` segue como segunda barreira. O Claude é substituído
 (`_client` do `fatura_ia_service` e espião no `ler_fatura_pdf`): nenhum
 teste faz chamada real.
 """
@@ -14,7 +14,6 @@ import io
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +21,7 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from claude_falso import ClienteClaudeFalso, resposta_json
 from services import fatura_ia_service, limite_ia
 from services.fatura_arquivo_service import FaturaBruta
 from services.fatura_ia_service import CompraExtraida, FaturaExtraida
@@ -47,20 +47,7 @@ def _pdf() -> bytes:
 _CSV = "Data;Descrição;Valor\n01/10/2026;Supermercado;100,00\n"
 
 
-class _ClienteGeminiFalso:
-    """Imita `_client.models.generate_content` do google-genai."""
-
-    def __init__(self, resposta):
-        self.resposta = resposta
-        self.chamadas = []
-        self.models = self
-
-    def generate_content(self, **kwargs):
-        self.chamadas.append(kwargs)
-        return self.resposta
-
-
-def _resposta_gemini() -> SimpleNamespace:
+def _resposta_claude():
     fatura = FaturaExtraida(
         emissor="Banco Teste",
         vencimento="2026-10-20",
@@ -70,14 +57,7 @@ def _resposta_gemini() -> SimpleNamespace:
             ),
         ],
     )
-    return SimpleNamespace(
-        parsed=fatura,
-        text="",
-        candidates=[SimpleNamespace(finish_reason="STOP")],
-        usage_metadata=SimpleNamespace(
-            prompt_token_count=1, candidates_token_count=1
-        ),
-    )
+    return resposta_json(fatura)
 
 
 class _Ambiente:
@@ -141,8 +121,8 @@ def ambiente(monkeypatch, tmp_path):
 
 @pytest.fixture
 def ia_espiao(ambiente, monkeypatch):
-    """Gemini falso + espião no `ler_fatura_pdf`, que anota cada chamada."""
-    falso = _ClienteGeminiFalso(_resposta_gemini())
+    """Claude falso + espião no `ler_fatura_pdf`, que anota cada chamada."""
+    falso = ClienteClaudeFalso(_resposta_claude())
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
     chamadas = []
 
@@ -206,7 +186,7 @@ def test_pdf_ciclo_de_outro_usuario_da_404_antes_da_ia(ambiente, ia_espiao):
 
     assert resposta.status_code == 404
     assert resposta.json()["error"] == "Ciclo não encontrado"
-    # O ciclo foi recusado antes do upload, do teto diário e do Gemini.
+    # O ciclo foi recusado antes do upload, do teto diário e do Claude.
     assert chamadas == []
     assert falso.chamadas == []
     assert _usado_fatura(USER_A) == 0

@@ -163,12 +163,12 @@ def conferir_integracoes(ambiente: dict, sessao, pasta: Path) -> Resultado:
     nome = "S3 e IA"
     ausentes = [
         n
-        for n in ("S3_BUCKET", "GEMINI_API_KEY")
+        for n in ("S3_BUCKET", "ANTHROPIC_API_KEY")
         if not (ambiente.get(n) or "").strip()
     ]
     if ausentes:
         return Resultado(False, nome, f"{', '.join(ausentes)} ausente")
-    return Resultado(True, nome, "S3_BUCKET e GEMINI_API_KEY presentes")
+    return Resultado(True, nome, "S3_BUCKET e ANTHROPIC_API_KEY presentes")
 
 
 def conferir_email(ambiente: dict, sessao, pasta: Path) -> Resultado:

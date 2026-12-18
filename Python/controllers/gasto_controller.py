@@ -127,14 +127,16 @@ async def extrair_gasto_de_imagem(request: Request, imagem: UploadFile = File(..
             )
 
         # Teto diário por usuário: depois da validação e da rasterização
-        # (arquivo recusado não gasta cota), antes da chamada ao Gemini.
+        # (arquivo recusado não gasta cota), antes da chamada ao Claude.
         dia_contado = limite_ia.contar(user_id, limite_ia.COMPROVANTE)
         dados = await run_in_threadpool(ocr_service.extrair_gasto_da_imagem, conteudo)
         return dados
     except HTTPException:
         raise
-    except ocr_service.SemRespostaGemini as e:
-        # A chamada não teve resposta do Gemini: a vaga volta no mesmo dia
+    except ocr_service.SemRespostaClaude as e:
+        # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
+        # 429, Claude fora do ar, rede ou imagem que não abriu): 422 e a vaga
+        # volta no mesmo dia
         # do `contar` (a virada UTC pode ter passado durante a chamada).
         limite_ia.devolver(user_id, limite_ia.COMPROVANTE, hoje=dia_contado)
         raise HTTPException(status_code=e.status_code, detail=e.detail)

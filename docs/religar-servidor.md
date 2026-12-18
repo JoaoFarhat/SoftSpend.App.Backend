@@ -75,7 +75,7 @@ DB_HOST=<endpoint do RDS>
 ```
 
 Não precisa de `PLUGGY_*`. Pode comentar ou remover para não pagar nada por engano.
-`GEMINI_API_KEY` e `S3_*` seguem como antes (OCR e comprovantes não dependem do Open Finance).
+`ANTHROPIC_API_KEY` e `S3_*` seguem como antes (OCR e comprovantes não dependem do Open Finance).
 
 ## 4. Reiniciar o serviço
 

@@ -119,6 +119,19 @@ Cadeia de migrations:
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
 
+## Cotação PTAX do dia (servidor)
+
+Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
+`30/minute`, mas fica fora da assinatura. `"BRL"` ou moeda fora de
+`MOEDAS_ACEITAS`: 422; moeda aceita sem PTAX: 404
+`cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
+Olinda (`https://olinda.bcb.gov.br`), com timeout de 5 s e sem seguir
+redirecionamento, escolhe o fechamento PTAX de venda do último dia útil
+(recuando até 7 dias) e guarda a resposta por 1 h em memória; se o
+Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
+`data` original. Sem migration e sem variável de ambiente. Testes em
+`tests/test_cotacao.py`, com `httpx` falso.
+
 ## Data do dia (servidor)
 
 Spec: `docs/data-do-dia.md` (tarefa D1). `dias.data` é um **instante** (a
@@ -165,22 +178,44 @@ no app: ver `JoaoFarhat/SoftSpend`.
 
 ## Variáveis de ambiente (backend)
 
-OCR de comprovantes com Gemini (`services/ocr_service.py`):
+Leitura de comprovante e de fatura com o Claude (`docs/leitura-por-claude.md`;
+`services/claude_client.py`, usado por `ocr_service.py` e `fatura_ia_service.py`):
 
 | Variável | Default | Descrição |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | — | Sem ela o OCR é desabilitado |
-| `GEMINI_MODEL_NAME` | `gemini-3.5-flash-lite` | Modelo multimodal |
+| `ANTHROPIC_API_KEY` | — | Sem ela a leitura por IA fica desligada (comprovante 422, fatura em PDF 503) |
+| `ANTHROPIC_MODEL_NAME` | `claude-haiku-5-5` | Modelo das duas leituras |
+| `CLAUDE_EFFORT` | `low` | `low`, `medium` ou `high`; lida a cada chamada, valor inválido vira `low` |
 | `OCR_MAX_IMAGE_SIZE` | `1280` | Maior lado da imagem enviada |
 | `OCR_JPEG_QUALITY` | `80` | Qualidade do recompactamento |
 | `IA_LIMITE_DIARIO_COMPROVANTE` | `60` | Teto diário de leituras de comprovante por usuário; `0` desliga |
 | `IA_LIMITE_DIARIO_FATURA` | `10` | Teto diário de leituras de fatura em PDF por usuário; `0` desliga |
 
+- Pedido: `messages.create` com saída estruturada (`output_config.format`,
+  esquemas `SCHEMA` escritos à mão nos dois serviços) e `effort`; nunca
+  `temperature`/`top_p`/`top_k` nem prefill (o Haiku 5.5 recusa com 400).
+  Comprovante: imagem JPEG base64, 1.024 tokens de saída, timeout 12 s.
+  Fatura: PDF como bloco `document` base64, 16.384 tokens, timeout 60 s.
+  Os dois com `max_retries=1`.
+- `claude_client.ler_json` traduz em `ClaudeSemResposta` sem crédito (402, ou
+  400 "credit balance"), chave inválida (401/403), 429, 5xx/529 e rede/timeout.
+  Aí a vaga do dia volta e a resposta é a mesma de "sem chave": comprovante
+  `422` "A leitura automática está indisponível agora; preencha o gasto à mão"
+  (`SemRespostaClaude`), fatura `503` (`ErroFaturaSemResposta`). O log sai uma
+  vez por hora por motivo, só "Claude sem resposta: <motivo>".
+- Outro 400 (pedido recusado) sobe cru: 500 genérico e a vaga fica gasta.
+  `stop_reason` `refusal` ou JSON inválido: 422 "Não foi possível ler…", vaga
+  gasta. Na fatura, `max_tokens`: 422 "Fatura grande demais; envie em OFX ou CSV".
+- Saiu o `aquecer()` do Gemini no `lifespan`: a API não tem arranque a frio
+  e a chamada gastaria crédito a cada reinício.
+- Testes usam `tests/claude_falso.py` (`ClienteClaudeFalso`, `erro_api`);
+  nenhum chama a Anthropic.
+
 O teto diário (`services/limite_ia.py`, `docs/publicacao.md` §3) é um
 contador em memória por (usuário, tipo, data UTC) protegido por
 `threading.Lock`; o uvicorn roda num processo só e reiniciar zera a
 contagem. O `contar` roda depois do login, da assinatura e da validação do
-arquivo, e antes da chamada ao Gemini — arquivo recusado na validação não
+arquivo, e antes da chamada ao Claude — arquivo recusado na validação não
 gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e CSV não vão à
 IA). Estourado, a resposta é `429` com `{"error": "daily_ai_limit"}` e
 `request_id`.
@@ -254,11 +289,12 @@ nem de `PLUGGY_*`:
   `services/fatura_arquivo_service.py` detecta
   o tipo pelos bytes/cabeçalho, faz o parse de OFX e CSV por regex/`csv`
   (sem IA) e aplica a validação e o `soma_confere` compartilhados.
-  `services/fatura_ia_service.py` manda o PDF nativo ao Gemini (mesmas
-  `GEMINI_API_KEY`/`GEMINI_MODEL_NAME` do OCR, mas cliente próprio com
-  timeout de 60 s e `MAX_OUTPUT_TOKENS` 16.384; sem a chave só o PDF dá
-  `503` — OFX e CSV funcionam). O log leva só tamanho, tempo, nº de compras
-  e `usage_metadata` — nunca descrição, valor ou senha. Com `ciclo_id`
+  `services/fatura_ia_service.py` manda o PDF nativo ao Claude (mesmas
+  `ANTHROPIC_API_KEY`/`ANTHROPIC_MODEL_NAME` do comprovante, mas cliente
+  próprio com timeout de 60 s e `MAX_OUTPUT_TOKENS` 16.384; sem a chave, sem
+  crédito ou com o Claude fora do ar só o PDF dá `503` — OFX e CSV
+  funcionam). O log leva só tamanho, tempo, nº de compras e tokens de
+  entrada/saída — nunca descrição, valor ou senha. Com `ciclo_id`
   (ciclo de outro usuário: `404`), `services/fatura_service.marcar_previa`
   preenche `dentro_da_viagem` (data entre o primeiro e o último dia do
   ciclo), `dia_id` e `match` — a mesma `_pontuacao` da conciliação real,
@@ -676,8 +712,8 @@ Logs ficam em `/var/log/softspend/app.log` e são rotacionados diariamente.
 
 ## Privacidade / OCR
 
-O serviço de OCR (`services/ocr_service.py`) envia a imagem da nota fiscal para a
-API do Google Gemini. Isso pode conter dados pessoais e financeiros. O app deve
+O serviço de OCR (`services/ocr_service.py`) envia a imagem da nota fiscal (e o
+`fatura_ia_service.py`, o PDF da fatura) para a API da Anthropic (Claude). Isso pode conter dados pessoais e financeiros. O app deve
 obter **consentimento explícito do usuário** antes de usar o escaneamento com IA,
 explicando que a imagem será processada por um serviço de terceiro.
 

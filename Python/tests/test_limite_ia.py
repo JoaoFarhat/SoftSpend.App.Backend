@@ -1,35 +1,41 @@
 """Teto diário de leituras por IA por usuário (`services/limite_ia.py`).
 
-O Gemini é sempre substituído por um falso (`ocr_service` e o `_client` do
-`fatura_ia_service`): nenhum teste faz chamada real. O slowapi fica
-desligado porque o limite dele é por IP e tornaria a suíte dependente do
-total de requisições.
+O Claude é sempre substituído por um falso (`ClienteClaudeFalso` no `_client`
+do `ocr_service` e do `fatura_ia_service`): nenhum teste faz chamada real. O
+slowapi fica desligado porque o limite dele é por IP e tornaria a suíte
+dependente do total de requisições.
 """
 
+import base64
 import importlib
 import io
+import logging
 import sys
 from datetime import date
-from types import SimpleNamespace
 
-import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from google.genai import errors as genai_errors
 from PIL import Image
 from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.pdfgen import canvas
 
+from claude_falso import (
+    ClienteClaudeFalso,
+    erro_api,
+    erro_rede,
+    erro_timeout,
+    resposta_json,
+)
 from enums.categoria_enum import Categoria
-from services import fatura_ia_service, limite_ia, ocr_service
+from services import claude_client, fatura_ia_service, limite_ia, ocr_service
 from services.fatura_ia_service import CompraExtraida, FaturaExtraida
 
 USER_A = "user-a"
 USER_B = "user-b"
 
-# A fixture `gemini` troca `extrair_gasto_da_imagem` por um dublê; os testes
-# da devolução de cota restauram a função de verdade e derrubam só o client.
+# A fixture `claude` troca `extrair_gasto_da_imagem` por um dublê; os testes
+# da devolução de cota restauram a função de verdade e trocam só o client.
 _extrair_gasto_real = ocr_service.extrair_gasto_da_imagem
 
 
@@ -82,54 +88,26 @@ VERSION:102
 _CSV = "Data;Descrição;Valor\n01/10/2026;Supermercado;100,00\n"
 
 
-class _ClienteGeminiFalso:
-    """Imita `_client.models.generate_content` do google-genai.
-
-    `falhas` derruba as primeiras chamadas com `erro` (padrão: erro de
-    conexão, como se o Gemini estivesse fora do ar)."""
-
-    def __init__(self, resposta, falhas: int = 0, erro: Exception | None = None):
-        self.resposta = resposta
-        self.falhas = falhas
-        self.erro = erro or httpx.ConnectError("Gemini fora do ar")
-        self.chamadas = []
-        self.models = self
-
-    def generate_content(self, **kwargs):
-        self.chamadas.append(kwargs)
-        if self.falhas:
-            self.falhas -= 1
-            raise self.erro
-        return self.resposta
-
-
-def _resposta_gemini() -> SimpleNamespace:
-    fatura = FaturaExtraida(
-        emissor="Banco Teste",
-        final_cartao="1234 5678",
-        fechamento="2026-10-10",
-        vencimento="2026-10-20",
-        total_fatura=100.0,
-        compras=[
-            CompraExtraida(data="2026-10-01", descricao="SUPERMERCADO", valor=100.0),
-        ],
-    )
-    return SimpleNamespace(
-        parsed=fatura,
-        text="",
-        candidates=[SimpleNamespace(finish_reason="STOP")],
-        usage_metadata=SimpleNamespace(prompt_token_count=1, candidates_token_count=1),
+def _resposta_fatura():
+    return resposta_json(
+        FaturaExtraida(
+            emissor="Banco Teste",
+            final_cartao="1234 5678",
+            fechamento="2026-10-10",
+            vencimento="2026-10-20",
+            total_fatura=100.0,
+            compras=[
+                CompraExtraida(data="2026-10-01", descricao="SUPERMERCADO", valor=100.0),
+            ],
+        )
     )
 
 
-def _resposta_ocr() -> SimpleNamespace:
-    return SimpleNamespace(
-        parsed=ocr_service.GastoExtraido(
+def _resposta_ocr():
+    return resposta_json(
+        ocr_service.GastoExtraido(
             titulo="Padaria", valor=10.0, categoria=Categoria.ALIMENTACAO
-        ),
-        text="",
-        candidates=[SimpleNamespace(finish_reason="STOP")],
-        usage_metadata=SimpleNamespace(prompt_token_count=1, candidates_token_count=1),
+        )
     )
 
 
@@ -148,8 +126,8 @@ def _fatura(client: TestClient, conteudo: bytes, nome: str, content_type: str, *
     )
 
 
-def _fatura_pdf(client: TestClient):
-    return _fatura(client, _pdf(), "fatura.pdf", "application/pdf")
+def _fatura_pdf(client: TestClient, conteudo: bytes | None = None):
+    return _fatura(client, conteudo or _pdf(), "fatura.pdf", "application/pdf")
 
 
 # ---------------------------------------------------------------- fixtures
@@ -177,10 +155,12 @@ def app_limite(monkeypatch):
     app.dependency_overrides[get_current_user_id] = lambda: USER_A
 
     limite_ia._contadores.clear()
+    claude_client._ultimo_log.clear()
     try:
         yield app
     finally:
         limite_ia._contadores.clear()
+        claude_client._ultimo_log.clear()
         app.dependency_overrides.clear()
 
 
@@ -190,10 +170,10 @@ def client(app_limite):
 
 
 @pytest.fixture
-def gemini(app_limite, monkeypatch):
-    """Instala os dois Geminis falsos e devolve o contador de chamadas."""
+def claude(app_limite, monkeypatch):
+    """Instala os dois Claudes falsos e devolve o contador de chamadas."""
     chamadas = {"comprovante": 0}
-    falso_fatura = _ClienteGeminiFalso(_resposta_gemini())
+    falso_fatura = ClienteClaudeFalso(_resposta_fatura())
 
     def _extrair_falso(conteudo):
         chamadas["comprovante"] += 1
@@ -214,9 +194,9 @@ def _como(app_limite, user_id: str) -> TestClient:
 # ------------------------------------------------------------ comprovante
 
 
-def test_comprovante_n_mais_um_do_dia_da_429(client, gemini, monkeypatch):
+def test_comprovante_n_mais_um_do_dia_da_429(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
-    chamadas, _ = gemini
+    chamadas, _ = claude
 
     assert _comprovante(client).status_code == 200
     assert _comprovante(client).status_code == 200
@@ -233,9 +213,9 @@ def test_comprovante_n_mais_um_do_dia_da_429(client, gemini, monkeypatch):
     assert chamadas["comprovante"] == 2
 
 
-def test_fatura_pdf_n_mais_um_do_dia_da_429(client, gemini, monkeypatch):
+def test_fatura_pdf_n_mais_um_do_dia_da_429(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "2")
-    _, falso_fatura = gemini
+    _, falso_fatura = claude
 
     assert _fatura_pdf(client).status_code == 200
     assert _fatura_pdf(client).status_code == 200
@@ -248,7 +228,7 @@ def test_fatura_pdf_n_mais_um_do_dia_da_429(client, gemini, monkeypatch):
     assert len(falso_fatura.chamadas) == 2
 
 
-def test_outro_usuario_nao_e_afetado(app_limite, client, gemini, monkeypatch):
+def test_outro_usuario_nao_e_afetado(app_limite, client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
 
@@ -263,7 +243,7 @@ def test_outro_usuario_nao_e_afetado(app_limite, client, gemini, monkeypatch):
     assert _fatura_pdf(outro).status_code == 200
 
 
-def test_dia_seguinte_zera(client, gemini, monkeypatch):
+def test_dia_seguinte_zera(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
     hoje = date(2026, 11, 15)
     amanha = date(2026, 11, 16)
@@ -302,7 +282,7 @@ def test_virada_do_dia_descarta_contadores_velhos(app_limite, monkeypatch):
     assert erro.value.status_code == 429
 
 
-def test_zero_desliga(client, gemini, monkeypatch):
+def test_zero_desliga(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "0")
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "0")
 
@@ -311,7 +291,7 @@ def test_zero_desliga(client, gemini, monkeypatch):
         assert _fatura_pdf(client).status_code == 200
 
 
-def test_ofx_e_csv_nao_contam(client, gemini, monkeypatch):
+def test_ofx_e_csv_nao_contam(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
 
     for _ in range(3):
@@ -329,7 +309,7 @@ def test_ofx_e_csv_nao_contam(client, gemini, monkeypatch):
     assert _fatura_pdf(client).status_code == 429
 
 
-def test_arquivo_recusado_na_validacao_nao_conta(client, gemini, monkeypatch):
+def test_arquivo_recusado_na_validacao_nao_conta(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
 
@@ -365,74 +345,153 @@ def test_arquivo_recusado_na_validacao_nao_conta(client, gemini, monkeypatch):
 
 # -------------------------------------------------------- devolução da cota
 
+_SEM_CREDITO = (
+    "Your credit balance is too low to access the Anthropic API. "
+    "Please go to Plans & Billing to upgrade or purchase credits."
+)
 
-# Erros do Gemini por tipo: conexão, timeout e 5xx não chegaram a resposta
-# (a vaga do dia volta); 4xx já é resposta — ex.: arquivo recusado — e
-# gasta a cota, senão dava para contornar o teto diário à vontade.
-_ERROS_GEMINI = [
-    pytest.param(httpx.ConnectError("fora do ar"), True, id="conexao"),
-    pytest.param(httpx.ReadTimeout("estourou"), True, id="timeout"),
+# Erros do Claude por tipo (`docs/leitura-por-claude.md` §4). Sem crédito,
+# chave inválida/revogada, 429, 5xx/529 e rede/timeout: a leitura não
+# aconteceu — a vaga do dia volta e a rota responde como "sem chave" (422 no
+# comprovante, 503 na fatura). O 400 de pedido recusado (ex.: arquivo) é
+# resposta: gasta a cota (senão dava para contornar o teto diário) e segue o
+# 500 genérico de sempre.
+_ERROS_CLAUDE = [
     pytest.param(
-        genai_errors.ServerError(503, {"error": {"message": "sobrecarga"}}),
+        lambda: erro_api(400, _SEM_CREDITO, "invalid_request_error"),
         True,
-        id="5xx",
+        id="sem-credito",
     ),
     pytest.param(
-        genai_errors.ClientError(400, {"error": {"message": "pdf recusado"}}),
+        lambda: erro_api(402, "billing problem", "billing_error"), True, id="402"
+    ),
+    pytest.param(
+        lambda: erro_api(401, "invalid x-api-key", "authentication_error"),
+        True,
+        id="401",
+    ),
+    pytest.param(
+        lambda: erro_api(403, "permission denied", "permission_error"),
+        True,
+        id="403",
+    ),
+    pytest.param(
+        lambda: erro_api(429, "rate limited", "rate_limit_error"), True, id="429"
+    ),
+    pytest.param(lambda: erro_api(500, "boom", "api_error"), True, id="500"),
+    pytest.param(
+        lambda: erro_api(529, "overloaded", "overloaded_error"), True, id="529"
+    ),
+    pytest.param(erro_rede, True, id="rede"),
+    pytest.param(erro_timeout, True, id="timeout"),
+    pytest.param(
+        lambda: erro_api(400, "pdf recusado", "invalid_request_error"),
         False,
-        id="4xx",
+        id="400-pedido",
     ),
 ]
 
 
-@pytest.mark.parametrize("erro, devolve_vaga", _ERROS_GEMINI)
-def test_erro_do_gemini_e_a_vaga_comprovante(
-    client, gemini, monkeypatch, erro, devolve_vaga
+@pytest.mark.parametrize("fabricar_erro, devolve_vaga", _ERROS_CLAUDE)
+def test_erro_do_claude_e_a_vaga_comprovante(
+    client, claude, monkeypatch, caplog, fabricar_erro, devolve_vaga
 ):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
-    falso = _ClienteGeminiFalso(_resposta_ocr(), falhas=1, erro=erro)
+    falso = ClienteClaudeFalso(_resposta_ocr(), erro=fabricar_erro(), falhas=1)
     monkeypatch.setattr(ocr_service, "_client", falso)
     monkeypatch.setattr(
         ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
     )
+    imagem = _png_valido()
 
-    # Sempre 500, como antes; só muda se a vaga do dia volta.
-    assert _comprovante(client, _png_valido()).status_code == 500
+    with caplog.at_level(logging.INFO):
+        resposta = _comprovante(client, imagem)
+
     if devolve_vaga:
-        assert _comprovante(client, _png_valido()).status_code == 200
-        assert _comprovante(client, _png_valido()).status_code == 429
+        assert resposta.status_code == 422
+        assert resposta.json()["error"] == ocr_service.INDISPONIVEL
+        assert _comprovante(client, imagem).status_code == 200
+        assert _comprovante(client, imagem).status_code == 429
         assert len(falso.chamadas) == 2
+        assert "Claude sem resposta:" in caplog.text
     else:
-        assert _comprovante(client, _png_valido()).status_code == 429
+        assert resposta.status_code == 500
+        assert _comprovante(client, imagem).status_code == 429
         assert len(falso.chamadas) == 1
 
+    # Nada sensível no log: nem a mensagem da API, nem a imagem enviada.
+    if devolve_vaga:
+        assert _SEM_CREDITO not in caplog.text
+        assert "invalid x-api-key" not in caplog.text
+    enviada = falso.chamadas[0]["messages"][0]["content"][0]["source"]["data"]
+    assert enviada[:40] not in caplog.text
 
-@pytest.mark.parametrize("erro, devolve_vaga", _ERROS_GEMINI)
-def test_erro_do_gemini_e_a_vaga_fatura(
-    client, gemini, monkeypatch, erro, devolve_vaga
+
+@pytest.mark.parametrize("fabricar_erro, devolve_vaga", _ERROS_CLAUDE)
+def test_erro_do_claude_e_a_vaga_fatura(
+    client, claude, monkeypatch, caplog, fabricar_erro, devolve_vaga
 ):
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
-    falso = _ClienteGeminiFalso(_resposta_gemini(), falhas=1, erro=erro)
+    falso = ClienteClaudeFalso(_resposta_fatura(), erro=fabricar_erro(), falhas=1)
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
+    pdf = _pdf(texto="CARTAO 4111 1111 1111 1111")
 
-    assert _fatura_pdf(client).status_code == 500
+    with caplog.at_level(logging.INFO):
+        resposta = _fatura_pdf(client, pdf)
+
     if devolve_vaga:
-        assert _fatura_pdf(client).status_code == 200
-        assert _fatura_pdf(client).status_code == 429
+        assert resposta.status_code == 503
+        assert resposta.json()["error"] == fatura_ia_service.INDISPONIVEL
+        assert _fatura_pdf(client, pdf).status_code == 200
+        assert _fatura_pdf(client, pdf).status_code == 429
         assert len(falso.chamadas) == 2
+        assert "Claude sem resposta:" in caplog.text
+        assert _SEM_CREDITO not in caplog.text
     else:
-        assert _fatura_pdf(client).status_code == 429
+        assert resposta.status_code == 500
+        assert _fatura_pdf(client, pdf).status_code == 429
         assert len(falso.chamadas) == 1
+
+    assert base64.standard_b64encode(pdf).decode()[:40] not in caplog.text
+    assert "4111" not in caplog.text
+
+
+def test_sem_credito_loga_uma_vez_por_hora(client, claude, monkeypatch, caplog):
+    """Crédito acabado: cada pedido devolve a vaga e responde 422, mas o log
+    de erro sai uma vez por hora, só com o motivo."""
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    falso = ClienteClaudeFalso(
+        erro=erro_api(400, _SEM_CREDITO, "invalid_request_error")
+    )
+    monkeypatch.setattr(ocr_service, "_client", falso)
+    monkeypatch.setattr(
+        ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
+    )
+    relogio = [1000.0]
+    monkeypatch.setattr(claude_client, "_relogio", lambda: relogio[0])
+
+    with caplog.at_level(logging.ERROR, logger="services.claude_client"):
+        for _ in range(3):
+            # O teto é 1, mas a vaga sempre volta: nunca vira 429.
+            assert _comprovante(client, _png_valido()).status_code == 422
+        relogio[0] += claude_client.INTERVALO_LOG_SEGUNDOS + 1
+        assert _comprovante(client, _png_valido()).status_code == 422
+
+    registros = [
+        r.getMessage() for r in caplog.records if r.name == "services.claude_client"
+    ]
+    assert registros == ["Claude sem resposta: sem crédito"] * 2
+    assert len(falso.chamadas) == 4
 
 
 def test_devolucao_na_virada_utc_cai_no_dia_do_contar_comprovante(
-    client, gemini, monkeypatch
+    client, claude, monkeypatch
 ):
     """Virou meia-noite UTC entre o `contar` e o `devolver`: a vaga volta
     na chave do dia em que foi contada."""
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     hoje, amanha = date(2026, 11, 15), date(2026, 11, 16)
-    falso = _ClienteGeminiFalso(_resposta_ocr(), falhas=1)
+    falso = ClienteClaudeFalso(_resposta_ocr(), erro=erro_rede(), falhas=1)
     monkeypatch.setattr(ocr_service, "_client", falso)
     monkeypatch.setattr(
         ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
@@ -442,7 +501,7 @@ def test_devolucao_na_virada_utc_cai_no_dia_do_contar_comprovante(
     # veria o 16 e a devolução cairia no dia errado.
     datas = iter([hoje, amanha])
     monkeypatch.setattr(limite_ia, "_hoje", lambda: next(datas))
-    assert _comprovante(client, _png_valido()).status_code == 500
+    assert _comprovante(client, _png_valido()).status_code == 422
 
     # A vaga voltou no dia 15: ainda cabe 1 leitura nele.
     monkeypatch.setattr(limite_ia, "_hoje", lambda: hoje)
@@ -451,46 +510,23 @@ def test_devolucao_na_virada_utc_cai_no_dia_do_contar_comprovante(
 
 
 def test_devolucao_na_virada_utc_cai_no_dia_do_contar_fatura(
-    client, gemini, monkeypatch
+    client, claude, monkeypatch
 ):
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
     hoje, amanha = date(2026, 11, 15), date(2026, 11, 16)
-    falso = _ClienteGeminiFalso(_resposta_gemini(), falhas=1)
+    falso = ClienteClaudeFalso(_resposta_fatura(), erro=erro_rede(), falhas=1)
     monkeypatch.setattr(fatura_ia_service, "_client", falso)
 
     datas = iter([hoje, amanha])
     monkeypatch.setattr(limite_ia, "_hoje", lambda: next(datas))
-    assert _fatura_pdf(client).status_code == 500
+    assert _fatura_pdf(client).status_code == 503
 
     monkeypatch.setattr(limite_ia, "_hoje", lambda: hoje)
     assert _fatura_pdf(client).status_code == 200
     assert _fatura_pdf(client).status_code == 429
 
 
-def test_rejeicao_de_thinking_refaz_sem_thinking(client, gemini, monkeypatch):
-    """Modelo que recusa o 'thinking' mínimo: refaz sem a config na mesma
-    chamada, atende e a resposta gasta a cota normalmente."""
-    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
-    monkeypatch.setattr(ocr_service, "_suporta_thinking_minimo", True)
-    rejeicao = genai_errors.ClientError(
-        400, {"error": {"message": "thinking not supported"}}
-    )
-    falso = _ClienteGeminiFalso(_resposta_ocr(), falhas=1, erro=rejeicao)
-    monkeypatch.setattr(ocr_service, "_client", falso)
-    monkeypatch.setattr(
-        ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
-    )
-
-    assert _comprovante(client, _png_valido()).status_code == 200
-    assert len(falso.chamadas) == 2
-    assert ocr_service._suporta_thinking_minimo is False
-    assert falso.chamadas[1]["config"].thinking_config is None
-
-    # A resposta veio: a cota ficou gasta.
-    assert _comprovante(client, _png_valido()).status_code == 429
-
-
-def test_sem_chave_nao_conta(client, gemini, monkeypatch):
+def test_sem_chave_nao_conta(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
     monkeypatch.setattr(ocr_service, "_client", None)
@@ -503,11 +539,9 @@ def test_sem_chave_nao_conta(client, gemini, monkeypatch):
     assert _comprovante(client, _png_valido()).status_code == 422
     assert _fatura_pdf(client).status_code == 503
 
+    monkeypatch.setattr(ocr_service, "_client", ClienteClaudeFalso(_resposta_ocr()))
     monkeypatch.setattr(
-        ocr_service, "_client", _ClienteGeminiFalso(_resposta_ocr())
-    )
-    monkeypatch.setattr(
-        fatura_ia_service, "_client", _ClienteGeminiFalso(_resposta_gemini())
+        fatura_ia_service, "_client", ClienteClaudeFalso(_resposta_fatura())
     )
     assert _comprovante(client, _png_valido()).status_code == 200
     assert _fatura_pdf(client).status_code == 200
@@ -515,21 +549,47 @@ def test_sem_chave_nao_conta(client, gemini, monkeypatch):
     assert _fatura_pdf(client).status_code == 429
 
 
-def test_resposta_inesperada_conta(client, gemini, monkeypatch):
+def test_resposta_inesperada_conta(client, claude, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
     monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
     monkeypatch.setattr(
         ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
     )
-    lixo = SimpleNamespace(
-        parsed=None, text="isto nao e json", candidates=[], usage_metadata=None
-    )
-    monkeypatch.setattr(ocr_service, "_client", _ClienteGeminiFalso(lixo))
-    monkeypatch.setattr(fatura_ia_service, "_client", _ClienteGeminiFalso(lixo))
+    lixo = resposta_json(None, texto="isto nao e json")
+    monkeypatch.setattr(ocr_service, "_client", ClienteClaudeFalso(lixo))
+    monkeypatch.setattr(fatura_ia_service, "_client", ClienteClaudeFalso(lixo))
 
-    # O Gemini respondeu (mesmo que mal): a cota ficou gasta.
+    # O Claude respondeu (mesmo que mal): a cota ficou gasta.
     assert _comprovante(client, _png_valido()).status_code == 422
     assert _fatura_pdf(client).status_code == 422
+    assert _comprovante(client, _png_valido()).status_code == 429
+    assert _fatura_pdf(client).status_code == 429
+
+
+def test_recusa_do_modelo_conta(client, claude, monkeypatch):
+    """`stop_reason == "refusal"`: resposta inesperada, 422, a vaga fica gasta."""
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "1")
+    monkeypatch.setattr(
+        ocr_service, "extrair_gasto_da_imagem", _extrair_gasto_real
+    )
+    monkeypatch.setattr(
+        ocr_service,
+        "_client",
+        ClienteClaudeFalso(resposta_json(None, texto="", stop_reason="refusal")),
+    )
+    monkeypatch.setattr(
+        fatura_ia_service,
+        "_client",
+        ClienteClaudeFalso(resposta_json(None, texto="", stop_reason="refusal")),
+    )
+
+    resposta = _comprovante(client, _png_valido())
+    assert resposta.status_code == 422
+    assert resposta.json()["error"] == ocr_service.NAO_LEU
+    resposta = _fatura_pdf(client)
+    assert resposta.status_code == 422
+    assert "Não foi possível ler esta fatura" in resposta.json()["error"]
     assert _comprovante(client, _png_valido()).status_code == 429
     assert _fatura_pdf(client).status_code == 429
 
