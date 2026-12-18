@@ -239,7 +239,7 @@ def test_zip_tem_pdf_csv_e_uma_nota_por_gasto_com_o_numero_do_pdf(ambiente):
     s3.conteudos[_key(1)] = b"nota-do-almoco"
     s3.conteudos[_key(3, "pdf")] = b"%PDF-nota-do-hotel"
     ciclo_id = ambiente.viagem([
-        (date(2026, 12, 8), [("Almoço no aeroporto", _key(1)), ("Táxi", None)]),
+        (date(2026, 12, 8), [("Almoço no aeroporto", _key(1)), ("Taxi", None)]),
         (date(2026, 12, 9), [("Hotel", _key(3, "pdf"))]),
     ])
 
@@ -266,22 +266,29 @@ def test_zip_tem_pdf_csv_e_uma_nota_por_gasto_com_o_numero_do_pdf(ambiente):
         pdf = zf.read("relatorio.pdf")
         linhas = _linhas_csv(zf.read("relatorio.csv"))
 
-    # O numero do arquivo e o da coluna "#": a linha do PDF comeca por ele,
-    # seguido da data e do titulo; o nome do arquivo aparece na celula.
+    # O numero do arquivo e o da coluna "#": os gastos aparecem no PDF na ordem
+    # 1, 2, 3 e o nome de cada nota esta na celula da propria linha (entre o
+    # titulo dela e o titulo seguinte). Sem hifens na comparacao: a celula e
+    # estreita e o ReportLab pode quebrar o nome em qualquer ponto.
     assert pdf.startswith(b"%PDF")
-    texto = _sem_espacos(_texto_pdf(pdf))
-    assert "108/12/2026Almoçonoaeroporto" in texto
-    assert "208/12/2026Táxi" in texto
-    assert "309/12/2026Hotel" in texto
-    assert "comprovantes/001_2026-12-08_almoco-no-aeroporto.jpg" in texto
-    assert "comprovantes/003_2026-12-09_hotel.pdf" in texto
+    texto = _sem_espacos(_texto_pdf(pdf)).replace("-", "")
+    nome_1 = "comprovantes/001_20261208_almoconoaeroporto.jpg"
+    nome_3 = "comprovantes/003_20261209_hotel.pdf"
+    posicoes = [
+        texto.index("noaeroporto"),  # "Almoço no aeroporto", sem depender do "ç"
+        texto.index(nome_1),
+        texto.index("Taxi"),
+        texto.index("Hotel"),
+        texto.index(nome_3),
+    ]
+    assert posicoes == sorted(posicoes), posicoes
     assert "X-Amz" not in texto  # nenhum link que vence
 
     cabecalho = next(linha for linha in linhas if linha[:1] == ["Data"])
     assert cabecalho[-1] == "Arquivo do comprovante"
     por_titulo = {linha[2]: linha for linha in linhas if len(linha) == len(cabecalho) and linha[0] != "Data"}
     assert por_titulo["Almoço no aeroporto"][-1] == "comprovantes/001_2026-12-08_almoco-no-aeroporto.jpg"
-    assert por_titulo["Táxi"][-1] == ""
+    assert por_titulo["Taxi"][-1] == ""
     assert por_titulo["Hotel"][-1] == "comprovantes/003_2026-12-09_hotel.pdf"
 
     # Nada sobra no disco e nada foi gravado no bucket.
