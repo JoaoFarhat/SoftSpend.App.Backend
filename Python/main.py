@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +30,7 @@ from middlewares import (
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
-from services import comprovante_cleanup
+from services import comprovante_cleanup, export_service
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -40,7 +41,20 @@ OPEN_FINANCE_ENABLED = (
     os.getenv("OPEN_FINANCE_ENABLED", "false").lower() == "true"
 )
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Pacote ZIP que sobrou de uma queda no meio do envio (docs/pacote-zip.md,
+    # regra 8). Falha aqui nao pode impedir a API de subir.
+    try:
+        export_service.limpar_temporarios()
+    except Exception as erro:
+        logger.warning("Falha ao limpar pacotes temporarios: %s", type(erro).__name__)
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     docs_url="/docs" if DOCS_ENABLED else None,
     redoc_url="/redoc" if DOCS_ENABLED else None,
     openapi_url="/openapi.json" if DOCS_ENABLED else None,
