@@ -123,7 +123,6 @@ class _Ambiente:
             diaria=Decimal("100.00"),
             id_usuario=user_id,
         )
-        self.session.add(ciclo)
         for dia_calendario, gastos in dias:
             dia = models.Dia(
                 data=datetime(
@@ -142,6 +141,9 @@ class _Ambiente:
                     dia=dia,
                 )
                 ciclo.gasto_total += Decimal("10.00")
+        # So agora: no SQLAlchemy 2.x o backref nao leva dia/gasto para a sessao;
+        # o cascade parte do ciclo (ciclo.dias -> dia.gastos) ja com tudo ligado.
+        self.session.add(ciclo)
         self.session.commit()
         return ciclo.id
 
