@@ -37,6 +37,10 @@ class Gasto(Base):
         return self.open_finance_match.status if self.open_finance_match else "PENDENTE"
 
     @property
+    def tem_comprovante(self) -> bool:
+        return self.comprovante_key is not None
+
+    @property
     def comprovante_url(self) -> str | None:
         from services import storage_service
 
