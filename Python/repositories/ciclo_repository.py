@@ -10,7 +10,7 @@ def criar_ciclo(db: Session, ciclo: models.Ciclo):
     db.refresh(ciclo)
     return ciclo
 
-def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 20):
+def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
     query = (
         db.query(models.Ciclo)
         .options(
