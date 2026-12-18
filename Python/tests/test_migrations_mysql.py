@@ -4,15 +4,16 @@ O resto da suíte usa SQLite, mas o merge na `main` aplica a migration direto
 no MySQL da produção — o ramo MySQL do backfill de `dias.data_dia`
 (`b8e4d2f6a1c3`, `IF(HOUR(data) >= 11, ...)`) nunca tinha rodado num MySQL
 antes de ir para o ar. Sem `MYSQL_TESTE_URL` o teste pula inteiro, então
-nada muda no Windows/dev local.
+nada muda no Windows/dev local. O mesmo banco cobre a reserva do teto de IA:
+o `CLIENT_FOUND_ROWS` que escondia a recusa só aparece num MySQL de verdade.
 
 Cenário (mesma ideia do `test_migration_backfill_pela_hora_utc_e_downgrade_sem_perda`
 em `test_data_do_dia.py`, agora pela cadeia inteira do Alembic): sobe o
 schema atual com `Base.metadata.create_all`, carimba `head`, desce para
 `a7c3e9f1b5d2` (a coluna `data_dia` some), insere dias com `data` em várias
 horas UTC, sobe de volta para `head` e confere o `data_dia` calculado pelo
-ramo MySQL. Por fim desce até `e8a2b5c7d9f1` e sobe de novo — cobre as 3
-últimas migrations nos dois sentidos.
+ramo MySQL. Por fim desce até `e8a2b5c7d9f1` e sobe de novo — cobre as
+migrations recentes nos dois sentidos.
 """
 
 import os
@@ -23,8 +24,10 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 _PASTA = Path(__file__).resolve().parents[1]
 _INI = _PASTA / "alembic" / "alembic.ini"
@@ -76,8 +79,11 @@ def mysql(monkeypatch):
     # `ciclo_id` tem o índice próprio que o MySQL cria para ela. O `create_all`
     # já nasce com o índice composto e o MySQL o usa para a FK — sem este
     # índice o downgrade (que derruba o composto) falharia só aqui (1553).
-    with engine.begin() as conexao:
-        conexao.execute(text("CREATE INDEX ciclo_id ON dias (ciclo_id)"))
+    # Como a fixture roda mais de uma vez no mesmo MySQL, cria só se faltar.
+    indices_dias = {i["name"] for i in inspect(engine).get_indexes("dias")}
+    if "ciclo_id" not in indices_dias:
+        with engine.begin() as conexao:
+            conexao.execute(text("CREATE INDEX ciclo_id ON dias (ciclo_id)"))
     yield engine
     engine.dispose()
 
@@ -112,6 +118,45 @@ def _data_dia_por_client_id(engine) -> dict:
                 text("SELECT client_id, data_dia FROM dias")
             )
         }
+
+
+def test_reserva_ate_o_teto_e_429_na_seguinte_num_mysql_de_verdade(
+    mysql, monkeypatch
+):
+    """A reserva que chega exatamente ao teto passa; a seguinte recebe 429.
+
+    É o caso que o `rowcount` com CLIENT_FOUND_ROWS não distingue: a segunda
+    reserva termina com `n == teto` e a terceira encontra a linha sem ter vaga.
+    """
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
+    from services import limite_ia
+
+    hoje = date(2026, 12, 18)
+    user_id = "user-limite-mysql"
+    with mysql.begin() as conexao:
+        conexao.execute(
+            text(
+                "INSERT INTO users (id, nome, username, email, senha_hash) "
+                "VALUES ('user-limite-mysql', 'L', 'user_limite_mysql', "
+                "'limite-mysql@example.com', 'hash')"
+            )
+        )
+
+    with Session(mysql) as db:
+        limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        with pytest.raises(HTTPException) as erro:
+            limite_ia.contar(db, user_id, limite_ia.COMPROVANTE, hoje=hoje)
+        assert erro.value.status_code == 429
+
+    with mysql.connect() as conexao:
+        n = conexao.execute(
+            text(
+                "SELECT n FROM uso_ia WHERE usuario_id = 'user-limite-mysql' "
+                "AND tipo = 'comprovante' AND dia = '2026-12-18'"
+            )
+        ).scalar_one()
+    assert n == 2
 
 
 def test_migrations_num_mysql_de_verdade(mysql):
@@ -177,15 +222,25 @@ def test_migrations_num_mysql_de_verdade(mysql):
     assert (loja, google_status) == ("apple", "none")
     indices = {i["name"]: i for i in inspect(mysql).get_indexes("assinaturas")}
     assert indices["uix_assinatura_google_purchase_token"]["unique"]
-    assert "google_notificacoes" in inspect(mysql).get_table_names()
+    tabelas = inspect(mysql).get_table_names()
+    assert "google_notificacoes" in tabelas
+    assert "uso_ia" in tabelas
+    assert inspect(mysql).get_pk_constraint("uso_ia")["constrained_columns"] == [
+        "usuario_id",
+        "tipo",
+        "dia",
+    ]
 
-    # Desce só a fase 7 e sobe de novo: a linha da Apple sobrevive.
+    # Desce a assinatura do Google e o uso de IA de uma vez: a linha da
+    # Apple sobrevive quando as duas migrations sobem de novo.
     command.downgrade(config, "c1e5a7b3d9f2")
     colunas_assinatura = {
         coluna["name"] for coluna in inspect(mysql).get_columns("assinaturas")
     }
     assert "loja" not in colunas_assinatura
-    assert "google_notificacoes" not in inspect(mysql).get_table_names()
+    tabelas = inspect(mysql).get_table_names()
+    assert "google_notificacoes" not in tabelas
+    assert "uso_ia" not in tabelas
     command.upgrade(config, "head")
     with mysql.connect() as conexao:
         assert conexao.execute(
@@ -204,8 +259,8 @@ def test_migrations_num_mysql_de_verdade(mysql):
         esperado["sem-data"] = None
     assert _data_dia_por_client_id(mysql) == esperado
 
-    # Ida e volta das 3 últimas migrations (f2c4e6a8b0d2, a7c3e9f1b5d2,
-    # b8e4d2f6a1c3) sem erro; o backfill do data_dia se repete igual.
+    # Ida e volta das migrations depois de `e8a2b5c7d9f1` sem erro; o
+    # backfill do data_dia se repete igual.
     command.downgrade(config, "e8a2b5c7d9f1")
     command.upgrade(config, "head")
 

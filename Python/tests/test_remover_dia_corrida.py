@@ -479,8 +479,9 @@ def test_delete_de_ciclo_de_outro_usuario_responde_404(ambiente, monkeypatch):  
 def test_mover_para_dia_de_outro_usuario_responde_404_sem_travar_dia(
     ambiente, monkeypatch  # noqa: F811
 ):
-    ciclo_b = _viagem_dois_dias_um_gasto(ambiente.como(USER_B))
-    dia_b = _dias_por_data(ambiente.como(USER_B), ciclo_b["id"])[1]
+    client_b = ambiente.como(USER_B)
+    ciclo_b = _viagem_dois_dias_um_gasto(client_b)
+    dia_b = _dias_por_data(client_b, ciclo_b["id"])[1]
     client = ambiente.como(USER_A)
     ciclo = _viagem_dois_dias_um_gasto(client)
     dia_1, _ = _dias_por_data(client, ciclo["id"])
