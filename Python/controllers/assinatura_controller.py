@@ -1,3 +1,4 @@
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,6 +30,33 @@ MSG_OUTRA_LOJA = {
     assinatura_service.APPLE: "Sua assinatura é do iPhone: gerencie por lá.",
     assinatura_service.GOOGLE: "Sua assinatura é do Android: gerencie por lá.",
 }
+MSG_CORPO_GRANDE = "Corpo da notificação muito grande."
+TAMANHO_MAXIMO_WEBHOOK = 256 * 1024
+
+
+def _resposta_corpo_grande() -> JSONResponse:
+    return JSONResponse(status_code=413, content={"error": MSG_CORPO_GRANDE})
+
+
+async def _ler_json_do_webhook(request: Request):
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > TAMANHO_MAXIMO_WEBHOOK:
+                return None, _resposta_corpo_grande()
+        except ValueError:
+            pass
+
+    corpo_bytes = bytearray()
+    async for chunk in request.stream():
+        corpo_bytes.extend(chunk)
+        if len(corpo_bytes) > TAMANHO_MAXIMO_WEBHOOK:
+            return None, _resposta_corpo_grande()
+
+    try:
+        return json.loads(bytes(corpo_bytes)), None
+    except ValueError:
+        return None, None
 
 
 @router.get("/api/assinatura", response_model=AssinaturaResponse)
@@ -106,10 +134,9 @@ async def webhook_apple(request: Request, db: Session = Depends(get_db)):
     Sempre registrada, sem login: a única autenticação é a assinatura do
     `signedPayload`, verificada com a cadeia da Apple.
     """
-    try:
-        corpo = await request.json()
-    except ValueError:
-        corpo = None
+    corpo, erro = await _ler_json_do_webhook(request)
+    if erro is not None:
+        return erro
     signed_payload = corpo.get("signedPayload") if isinstance(corpo, dict) else None
     if not isinstance(signed_payload, str) or not signed_payload:
         return JSONResponse(status_code=400, content={"error": MSG_INVALIDO})
@@ -208,10 +235,9 @@ async def webhook_google(request: Request, db: Session = Depends(get_db)):
     Sem login: a autenticação é o token OIDC que o Pub/Sub manda no
     `Authorization` (emissor do Google, `aud` e e-mail da conta de serviço).
     """
-    try:
-        corpo = await request.json()
-    except ValueError:
-        corpo = None
+    corpo, erro = await _ler_json_do_webhook(request)
+    if erro is not None:
+        return erro
     return await run_in_threadpool(
         _processar_google, db, request.headers.get("authorization"), corpo
     )
