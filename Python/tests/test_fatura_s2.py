@@ -687,11 +687,9 @@ def test_matches_confirmar_e_desvincular(ambiente):
 
 def test_conciliar_sem_compra_sem_vinculo_nao_consulta_gastos(ambiente):
     """Sem compra de fatura aguardando vínculo, `conciliar_usuario` sai
-    antes da segunda volta: nenhuma consulta toca `gastos_dia`. Com
-    milhares de gastos a volta seriam milhares de consultas num só
-    pedido (`listar_gastos_sem_match` + o `dia` de cada um +
-    `_candidatos` por gasto). A primeira volta, que desfaz vínculo que
-    deixou de valer, continua rodando."""
+    antes de carregar os gastos: nenhuma consulta toca `gastos_dia`. A
+    primeira volta, que desfaz vínculo que deixou de valer, continua
+    rodando."""
     import models
     from sqlalchemy import event
 
@@ -714,7 +712,7 @@ def test_conciliar_sem_compra_sem_vinculo_nao_consulta_gastos(ambiente):
             session, USER_A
         )
         assert total == 0
-        assert consultas  # a primeira volta e a checagem rodaram
+        assert consultas  # a primeira volta e a leitura das compras rodaram
         assert not any("gastos_dia" in s for s in consultas)
 
         # Controle: com uma compra sem vínculo a segunda volta volta a
@@ -747,20 +745,20 @@ def test_conciliar_sem_compra_sem_vinculo_nao_consulta_gastos(ambiente):
         event.remove(engine, "before_cursor_execute", contar)
 
 
-def test_existe_transacao_sem_match(ambiente):
-    """A checagem da saída cedo responde só se existe compra sem gasto
-    vinculado, só do usuário — sem trazer a lista."""
+def test_listar_transacoes_sem_match(ambiente):
+    """A leitura da volta em lote traz só compras sem gasto vinculado,
+    só do usuário."""
     import models
 
     from repositories import open_finance_repository
 
     session = ambiente.session
     assert (
-        open_finance_repository.existe_transacao_sem_match(session, USER_A)
-        is False
+        open_finance_repository.listar_transacoes_sem_match(session, USER_A)
+        == []
     )
 
-    # Compra sem vínculo de OUTRO usuário não liga a checagem.
+    # Compra sem vínculo de OUTRO usuário não entra na lista.
     cartao_b = models.CreditCardAccount(
         user_id=USER_B, origem="FATURA", account_id="fatura:b"
     )
@@ -779,11 +777,11 @@ def test_existe_transacao_sem_match(ambiente):
     )
     session.commit()
     assert (
-        open_finance_repository.existe_transacao_sem_match(session, USER_A)
-        is False
+        open_finance_repository.listar_transacoes_sem_match(session, USER_A)
+        == []
     )
 
-    # Uma compra do usuário aguardando vínculo liga.
+    # Uma compra do usuário aguardando vínculo entra.
     cartao = models.CreditCardAccount(
         user_id=USER_A, origem="FATURA", account_id="fatura:a"
     )
@@ -800,12 +798,12 @@ def test_existe_transacao_sem_match(ambiente):
     )
     session.add(transacao)
     session.commit()
-    assert (
-        open_finance_repository.existe_transacao_sem_match(session, USER_A)
-        is True
+    transacoes = open_finance_repository.listar_transacoes_sem_match(
+        session, USER_A
     )
+    assert [t.transaction_id for t in transacoes] == ["fatura:a"]
 
-    # Todas com vínculo: volta a False.
+    # Todas com vínculo: a lista volta a vazia.
     _, dias = _ciclo(session)
     gasto = _gasto(session, dias[0], "LOJA Z", "100.00")
     session.add(
@@ -819,8 +817,8 @@ def test_existe_transacao_sem_match(ambiente):
     )
     session.commit()
     assert (
-        open_finance_repository.existe_transacao_sem_match(session, USER_A)
-        is False
+        open_finance_repository.listar_transacoes_sem_match(session, USER_A)
+        == []
     )
 
 

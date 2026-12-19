@@ -1,4 +1,4 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager, selectinload
 import models
 
 
@@ -256,6 +256,10 @@ def listar_gastos_sem_match(db: Session, user_id: str):
             models.ExpenseTransactionMatch,
             models.ExpenseTransactionMatch.gasto_id == models.Gasto.id,
         )
+        .options(
+            contains_eager(models.Gasto.dia),
+            contains_eager(models.Gasto.open_finance_match),
+        )
         .filter(
             models.Ciclo.id_usuario == user_id,
             models.ExpenseTransactionMatch.id.is_(None),
@@ -264,25 +268,31 @@ def listar_gastos_sem_match(db: Session, user_id: str):
     )
 
 
-def existe_transacao_sem_match(db: Session, user_id: str) -> bool:
+def listar_transacoes_sem_match(db: Session, user_id: str):
     return (
-        db.query(models.CreditCardTransaction.id)
+        db.query(models.CreditCardTransaction)
         .outerjoin(
             models.ExpenseTransactionMatch,
             models.ExpenseTransactionMatch.cartao_transacao_id
             == models.CreditCardTransaction.id,
         )
+        .options(contains_eager(models.CreditCardTransaction.open_finance_match))
         .filter(
             models.CreditCardTransaction.user_id == user_id,
             models.ExpenseTransactionMatch.id.is_(None),
         )
-        .first()
-        is not None
+        .order_by(
+            models.CreditCardTransaction.date,
+            models.CreditCardTransaction.id,
+        )
+        .all()
     )
 
 
-def listar_matches_usuario(db: Session, user_id: str):
-    return (
+def listar_matches_usuario(
+    db: Session, user_id: str, para_conciliacao: bool = False
+):
+    query = (
         db.query(models.ExpenseTransactionMatch)
         .join(
             models.CreditCardTransaction,
@@ -291,8 +301,15 @@ def listar_matches_usuario(db: Session, user_id: str):
         )
         .filter(models.CreditCardTransaction.user_id == user_id)
         .order_by(models.ExpenseTransactionMatch.matched_at.desc())
-        .all()
     )
+    if para_conciliacao:
+        query = query.options(
+            contains_eager(models.ExpenseTransactionMatch.transacao),
+            selectinload(models.ExpenseTransactionMatch.gasto).selectinload(
+                models.Gasto.dia
+            ),
+        )
+    return query.all()
 
 
 def buscar_match(db: Session, user_id: str, match_id: int):
