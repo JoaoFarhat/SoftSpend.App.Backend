@@ -53,8 +53,6 @@ def criar_dia(db: Session, dia: models.Dia):
 def criar_dias_lote(db: Session, dias: list[models.Dia]):
     db.add_all(dias)
     db.flush()
-    for dia in dias:
-        db.refresh(dia)
     return dias
 
 def incrementar_saldo(db: Session, dia_id: int, valor: Decimal):
