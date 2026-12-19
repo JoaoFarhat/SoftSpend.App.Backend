@@ -272,9 +272,13 @@ são buscadas por `GET /v2/transactions` e vinculadas à fatura por
 `creditCardMetadata.billId` quando o Pluggy envia esse campo. Após a
 importação, `services/open_finance_reconciliation_service.py` compara gastos
 ainda não vinculados com transações do mesmo usuário usando valor exato,
-janela de data e similaridade textual. `GastoResponse` expõe
+janela de data e similaridade textual. Na volta em lote, `conciliar_usuario`
+lê as transações sem vínculo uma única vez e as indexa em memória por valor e
+dia; a criação/edição de um gasto individual segue consultando só a janela no
+banco. `GastoResponse` expõe
 `open_finance_status` (`PENDENTE`, `AUTO_MATCHED`, `REVIEW` ou `CONFIRMED`) e
-o detalhe em `open_finance_match`.
+o detalhe em `open_finance_match`. Testes em
+`tests/test_open_finance_conciliacao.py`.
 
 no app: ver `JoaoFarhat/SoftSpend`.
 
