@@ -568,6 +568,21 @@ def test_webhook_corpo_que_nao_e_json_400(ambiente):
     assert resposta.status_code == 400
 
 
+def test_webhook_corpo_acima_de_256kb_413_sem_verificar(ambiente, monkeypatch):
+    verificacoes = []
+
+    def verificar(payload):
+        verificacoes.append(payload)
+        raise ComprovanteInvalido("não deveria verificar")
+
+    monkeypatch.setattr(apple_service, "verificar_notificacao", verificar)
+    corpo = {"signedPayload": "x" * (300 * 1024)}
+    resposta = TestClient(ambiente.app).post("/api/webhooks/apple", json=corpo)
+    assert resposta.status_code == 413
+    assert verificacoes == []
+    assert ambiente.notificacoes() == []
+
+
 def test_webhook_reconcilia_pela_api(ambiente):
     tx = _ligar(ambiente)
     vencida = _tx(expira_em=_agora_real() - timedelta(days=1))
