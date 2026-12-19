@@ -1,13 +1,11 @@
 """Reenvio com o mesmo `client_id` enquanto o primeiro pedido ainda grava.
 
 Na corrida real, o segundo pedido não acha o registro (o primeiro ainda não
-gravou) e o insert esbarra no unique. Aqui a corrida é simulada fazendo o
-`find_by_client_id` do repositório devolver `None` só na primeira chamada:
-o insert esbarra no unique, o savepoint é desfeito e a releitura acha o
-registro do primeiro pedido. Antes disso a rota respondia 500.
+gravou) e o insert esbarra no unique. Aqui a corrida é simulada fazendo a
+leitura da deduplicação não achar o registro só na primeira chamada: o insert
+esbarra no unique, o savepoint é desfeito e a releitura acha o registro do
+primeiro pedido. Antes disso a rota respondia 500.
 """
-
-from types import SimpleNamespace
 
 import pytest
 
@@ -37,44 +35,29 @@ def _corrida(monkeypatch, repositorio):
 
 
 def _corrida_lote(monkeypatch, enxerga=()):
-    """Primeira leitura do ciclo não enxerga os dias que o outro pedido gravou.
+    """Primeira leitura em lote não enxerga os dias que o outro pedido gravou.
 
-    O lote faz dedup pela coleção `ciclo.dias`, não por `find_by_client_id`:
-    a foto tirada antes do commit do primeiro pedido só contém os dias
-    gravados por pedidos anteriores (os `client_id` em `enxerga`).
+    A foto tirada antes do commit do primeiro pedido só contém os dias
+    gravados por pedidos anteriores (os `client_id` em `enxerga`). Retorna
+    com que bloqueio cada leitura foi feita.
     """
-    from repositories import ciclo_repository
+    from repositories import dia_repository
 
-    original = ciclo_repository.get_user_ciclo_by_id
+    original = dia_repository.listar_por_client_ids
     visiveis = set(enxerga)
     chamadas = []
 
-    def falso(*args, **kwargs):
-        ciclo = original(*args, **kwargs)
-        chamadas.append(ciclo)
-        if len(chamadas) == 1 and ciclo is not None:
-            return SimpleNamespace(
-                diaria=ciclo.diaria,
-                dias=[d for d in ciclo.dias if d.client_id in visiveis],
-            )
-        return ciclo
+    def falso(db, ciclo_id, client_ids, para_atualizar=False):
+        chamadas.append(para_atualizar)
+        if len(chamadas) == 1:
+            client_ids = [cid for cid in client_ids if cid in visiveis]
+            if not client_ids:
+                return []
+        return original(
+            db, ciclo_id, client_ids, para_atualizar=para_atualizar
+        )
 
-    monkeypatch.setattr(ciclo_repository, "get_user_ciclo_by_id", falso)
-    return chamadas
-
-
-def _espia_releitura(monkeypatch):
-    """Registra com que bloqueio o `find_by_client_id` de dias é chamado."""
-    from repositories import dia_repository
-
-    original = dia_repository.find_by_client_id
-    chamadas = []
-
-    def falso(*args, **kwargs):
-        chamadas.append(kwargs.get("para_atualizar", False))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(dia_repository, "find_by_client_id", falso)
+    monkeypatch.setattr(dia_repository, "listar_por_client_ids", falso)
     return chamadas
 
 
@@ -197,8 +180,7 @@ def test_reenvio_dias_em_lote_durante_gravacao_devolve_os_existentes(
 
     # O reenvio chega com a foto anterior ao commit do primeiro pedido: a
     # dedup não enxerga os dias do lote, só o dia mais antigo do ciclo.
-    _corrida_lote(monkeypatch, enxerga={dia["client_id"]})
-    releituras = _espia_releitura(monkeypatch)
+    releituras = _corrida_lote(monkeypatch, enxerga={dia["client_id"]})
 
     resposta = client.post(
         f"/ciclos/{ciclo['id']}/dias/lote",
@@ -210,9 +192,10 @@ def test_reenvio_dias_em_lote_durante_gravacao_devolve_os_existentes(
 
     assert resposta.status_code in (200, 201)
     assert [d["id"] for d in resposta.json()] == ids
-    # Releitura dos dois `client_id` pedidos, sempre com bloqueio (a única
-    # leitura que vê a linha do outro pedido no MySQL REPEATABLE READ).
-    assert releituras == [True, True]
+    # A leitura comum da dedup perde a corrida; depois do erro, uma única
+    # releitura em lote com bloqueio vê as linhas do outro pedido no MySQL
+    # REPEATABLE READ.
+    assert releituras == [False, True]
     assert ambiente.session.query(models.Dia).count() == 3
 
 
@@ -250,8 +233,7 @@ def test_dias_em_lote_misto_durante_gravacao_devolve_os_existentes(
 
     # A foto do reenvio é anterior ao commit do primeiro pedido: enxerga o
     # dia mais antigo, mas não o "dia-novo".
-    _corrida_lote(monkeypatch, enxerga={dia["client_id"]})
-    releituras = _espia_releitura(monkeypatch)
+    releituras = _corrida_lote(monkeypatch, enxerga={dia["client_id"]})
 
     resposta = client.post(
         f"/ciclos/{ciclo['id']}/dias/lote",
@@ -263,7 +245,7 @@ def test_dias_em_lote_misto_durante_gravacao_devolve_os_existentes(
 
     assert resposta.status_code in (200, 201)
     assert [d["id"] for d in resposta.json()] == [dia["id"], gravado["id"]]
-    assert releituras == [True, True]
+    assert releituras == [False, True]
     # O novo existe uma única vez: nenhum dos dois foi duplicado.
     assert ambiente.session.query(models.Dia).count() == 2
 
