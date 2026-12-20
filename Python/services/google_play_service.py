@@ -399,11 +399,11 @@ def _kid_do_token(token: str) -> str:
     return kid
 
 
-def _chave_em_cache(kid: str, agora: float):
+def _chave_em_cache(kid: str, agora: float, aceitar_vencida: bool = False):
     with _jwks_lock:
         if _jwks_carregado_em is None:
             return None
-        if agora - _jwks_carregado_em >= CACHE_JWKS_SEGUNDOS:
+        if not aceitar_vencida and agora - _jwks_carregado_em >= CACHE_JWKS_SEGUNDOS:
             return None
         return _jwks_chaves.get(kid)
 
@@ -437,17 +437,25 @@ def _chave_jwks_do_token(token: str):
     O cache fica aqui, e não no `get_signing_key_from_jwt` do `PyJWKClient`,
     porque esse método buscaria as chaves de novo para cada `kid` desconhecido.
     """
+    import jwt
+
     kid = _kid_do_token(token)
     agora = _relogio_jwks()
     chave = _chave_em_cache(kid, agora)
     if chave is not None:
         return chave
     if not _reservar_busca_jwks(agora):
-        chave = _chave_em_cache(kid, _relogio_jwks())
+        chave = _chave_em_cache(kid, _relogio_jwks(), aceitar_vencida=True)
         if chave is not None:
             return chave
         raise TokenPubSubInvalido("kid")
-    chaves = _cliente_jwks().get_signing_keys(refresh=True)
+    try:
+        chaves = _cliente_jwks().get_signing_keys(refresh=True)
+    except jwt.PyJWKClientConnectionError:
+        chave = _chave_em_cache(kid, _relogio_jwks(), aceitar_vencida=True)
+        if chave is not None:
+            return chave
+        raise
     _guardar_chaves_jwks(chaves, _relogio_jwks())
     with _jwks_lock:
         chave = _jwks_chaves.get(kid)
