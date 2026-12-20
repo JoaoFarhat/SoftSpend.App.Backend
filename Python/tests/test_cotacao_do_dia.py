@@ -10,7 +10,7 @@ com as tabelas do `Base.metadata`.
 import importlib
 import importlib.util
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -163,6 +163,16 @@ def _linhas(banco, dia: date | None = None):
 def _contar(banco) -> int:
     with banco() as db:
         return db.execute(select(func.count()).select_from(CotacaoDia)).scalar()
+
+
+def _criado_em_da_marca(banco, dia: date) -> datetime:
+    with banco() as db:
+        return db.execute(
+            select(CotacaoDia.criado_em).where(
+                CotacaoDia.data == dia,
+                CotacaoDia.moeda == MARCA_SEM_BOLETIM,
+            )
+        ).scalar_one()
 
 
 # ------------------------------------------------------------ arquivo
@@ -347,6 +357,103 @@ def test_feriado_passado_fica_marcado_e_nao_volta_ao_banco_central(
     assert len(bc.chamadas) == 2
 
 
+def test_marca_velha_e_reconsultada_e_some_quando_o_boletim_aparece(
+    client, bc, banco, monkeypatch
+):
+    estado = {"agora": datetime(2026, 12, 28, 12, tzinfo=timezone.utc)}
+    monkeypatch.setattr(cotacao_service, "_agora", lambda: estado["agora"])
+    monkeypatch.setattr(cotacao_service, "_hoje", lambda: date(2026, 12, 28))
+    natal = date(2026, 12, 25)
+    with banco() as db:
+        db.add(
+            CotacaoDia(
+                data=natal,
+                moeda=MARCA_SEM_BOLETIM,
+                venda=None,
+                criado_em=datetime(2026, 12, 24, 11),
+            )
+        )
+        db.commit()
+    bc.publicar(natal)
+
+    resposta = client.get("/cotacao/USD", params={"data": "2026-12-25"})
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["data_cotacao"] == "2026-12-25"
+    assert bc.dias_chamados() == ["20261225"]
+    linhas = _linhas(banco, natal)
+    assert len(linhas) == 156
+    assert all(linha.moeda != MARCA_SEM_BOLETIM for linha in linhas)
+
+
+def test_marca_velha_com_404_renova_a_data_e_volta_depois_da_validade(
+    client, bc, banco, monkeypatch
+):
+    estado = {"agora": datetime(2026, 12, 28, 12, tzinfo=timezone.utc)}
+    monkeypatch.setattr(cotacao_service, "_agora", lambda: estado["agora"])
+    monkeypatch.setattr(
+        cotacao_service,
+        "_hoje",
+        lambda: estado["agora"].astimezone(cotacao_service.FUSO_BANCO_CENTRAL).date(),
+    )
+    natal = date(2026, 12, 25)
+    with banco() as db:
+        db.add(
+            CotacaoDia(
+                data=natal,
+                moeda=MARCA_SEM_BOLETIM,
+                venda=None,
+                criado_em=datetime(2026, 12, 24, 11),
+            )
+        )
+        db.commit()
+    bc.publicar(date(2026, 12, 24))
+
+    primeira = client.get("/cotacao/USD", params={"data": "2026-12-25"})
+
+    assert primeira.status_code == 200, primeira.text
+    assert primeira.json()["data_cotacao"] == "2026-12-24"
+    assert bc.dias_chamados() == ["20261225", "20261224"]
+    assert _criado_em_da_marca(banco, natal) == datetime(2026, 12, 28, 12)
+
+    segunda = client.get("/cotacao/USD", params={"data": "2026-12-25"})
+    assert segunda.json() == primeira.json()
+    assert len(bc.chamadas) == 2
+
+    estado["agora"] += cotacao_service.MARCA_SEM_BOLETIM_VALIDADE + timedelta(seconds=1)
+    terceira = client.get("/cotacao/USD", params={"data": "2026-12-25"})
+
+    assert terceira.status_code == 200, terceira.text
+    assert bc.dias_chamados() == ["20261225", "20261224", "20261225"]
+    assert _criado_em_da_marca(banco, natal) == datetime(2026, 12, 31, 12, 0, 1)
+
+
+def test_marca_velha_seguida_de_falha_nao_e_renovada(
+    client, bc, banco, monkeypatch
+):
+    estado = {"agora": datetime(2026, 12, 28, 12, tzinfo=timezone.utc)}
+    monkeypatch.setattr(cotacao_service, "_agora", lambda: estado["agora"])
+    monkeypatch.setattr(cotacao_service, "_hoje", lambda: date(2026, 12, 28))
+    natal = date(2026, 12, 25)
+    criado_original = datetime(2026, 12, 24, 11)
+    with banco() as db:
+        db.add(
+            CotacaoDia(
+                data=natal,
+                moeda=MARCA_SEM_BOLETIM,
+                venda=None,
+                criado_em=criado_original,
+            )
+        )
+        db.commit()
+    bc.arquivos["20261224"] = RespostaFalsa(500)
+
+    resposta = client.get("/cotacao/USD", params={"data": "2026-12-25"})
+
+    assert resposta.status_code == 503
+    assert _criado_em_da_marca(banco, natal) == criado_original
+
+
 def test_404_de_dia_recente_nao_vira_marca(client, bc, banco, monkeypatch):
     """Ontem com 404 (atraso ou falha passageira) não fica vazio para sempre."""
     _hoje(monkeypatch, 2026, 12, 18)
@@ -459,6 +566,28 @@ def test_sem_boletim_em_7_dias_da_404(client, bc, monkeypatch):
         "20261217", "20261216", "20261215", "20261214",
         "20261211", "20261210",
     ]
+
+
+def test_busca_respeita_teto_total_de_quinze_segundos(client, monkeypatch):
+    _hoje(monkeypatch, 2026, 12, 17)
+    relogio = [0.0]
+    timeouts = []
+
+    def get_lento_sem_arquivo(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        relogio[0] += 4.9
+        return RespostaFalsa(404)
+
+    monkeypatch.setattr(cotacao_service, "_monotonico", lambda: relogio[0])
+    monkeypatch.setattr(cotacao_service.httpx, "get", get_lento_sem_arquivo)
+
+    resposta = client.get("/cotacao/USD")
+
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == "banco_central_indisponivel"
+    assert len(timeouts) == 4
+    assert timeouts[:3] == [5.0, 5.0, 5.0]
+    assert timeouts[3] == pytest.approx(0.3)
 
 
 @pytest.mark.parametrize(

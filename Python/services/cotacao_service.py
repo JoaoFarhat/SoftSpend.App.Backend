@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -44,6 +44,7 @@ ANTIGUIDADE_MAXIMA = timedelta(days=5 * 366)
 # ao Banco Central só para ouvir 404 de novo.
 DIAS_SEM_MARCA = 2
 HOJE_SEM_BOLETIM_VALIDADE = timedelta(minutes=10)
+MARCA_SEM_BOLETIM_VALIDADE = timedelta(days=3)
 FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
 CASAS_VENDA = Decimal("0.00000001")
 FONTE = "PTAX"
@@ -86,6 +87,19 @@ def _agora() -> datetime:
 
 def _monotonico() -> float:
     return time.monotonic()
+
+
+def _agora_banco() -> datetime:
+    agora = _agora()
+    if agora.tzinfo is None:
+        return agora
+    return agora.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _marca_vencida(criado_em: datetime, agora: datetime) -> bool:
+    if criado_em.tzinfo is not None:
+        criado_em = criado_em.astimezone(timezone.utc).replace(tzinfo=None)
+    return agora - criado_em >= MARCA_SEM_BOLETIM_VALIDADE
 
 
 def _hoje() -> date:
@@ -203,34 +217,63 @@ def baixar_fechamento(
 # ------------------------------------------------------------ banco
 
 
-def _linhas_do_dia(db: Session, dia: date, moeda: str) -> dict[str, Decimal | None]:
+def _linhas_do_dia(db: Session, dia: date, moeda: str) -> dict[str, CotacaoDia]:
     linhas = db.execute(
-        select(CotacaoDia.moeda, CotacaoDia.venda).where(
+        select(CotacaoDia).where(
             CotacaoDia.data == dia,
             CotacaoDia.moeda.in_((moeda, MARCA_SEM_BOLETIM)),
         )
-    ).all()
-    return {sigla: venda for sigla, venda in linhas}
+    ).scalars().all()
+    return {linha.moeda: linha for linha in linhas}
 
 
 def _dia_gravado(db: Session, dia: date) -> bool:
     return (
         db.execute(
-            select(CotacaoDia.id).where(CotacaoDia.data == dia).limit(1)
+            select(CotacaoDia.id).where(
+                CotacaoDia.data == dia,
+                CotacaoDia.moeda != MARCA_SEM_BOLETIM,
+            ).limit(1)
         ).first()
         is not None
     )
 
 
-def _gravar(db: Session, linhas: list[CotacaoDia]) -> None:
+def _gravar(
+    db: Session, linhas: list[CotacaoDia], remover_marca: date | None = None
+) -> None:
     """Grava um grupo de linhas; se outro pedido já gravou, fica com o dele."""
+    criado_em = _agora_banco()
     try:
         with db.begin_nested():
+            if remover_marca is not None:
+                db.execute(
+                    delete(CotacaoDia).where(
+                        CotacaoDia.data == remover_marca,
+                        CotacaoDia.moeda == MARCA_SEM_BOLETIM,
+                    )
+                )
+            for linha in linhas:
+                if linha.criado_em is None:
+                    linha.criado_em = criado_em
             db.add_all(linhas)
             db.flush()
     except IntegrityError:
         # O mesmo arquivo (ou a mesma marca) chegou antes por outro pedido.
         pass
+    db.commit()
+
+
+def _renovar_marca(db: Session, dia: date) -> None:
+    db.execute(
+        update(CotacaoDia)
+        .where(
+            CotacaoDia.data == dia,
+            CotacaoDia.moeda == MARCA_SEM_BOLETIM,
+        )
+        .values(criado_em=_agora_banco())
+        .execution_options(synchronize_session=False)
+    )
     db.commit()
 
 
@@ -243,9 +286,13 @@ def _encerrar_transacao(db: Session) -> None:
 
 def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
     marcas_pendentes: list[date] = []
+    marcas_renovar: list[date] = []
     inicio = _monotonico()
 
     def gravar_marcas():
+        for dia_renovado in marcas_renovar:
+            _renovar_marca(db, dia_renovado)
+        marcas_renovar.clear()
         # Uma por vez: a marca que outro pedido já gravou não leva as outras.
         for dia_sem_boletim in marcas_pendentes:
             _gravar(
@@ -261,10 +308,15 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
 
         gravadas = _linhas_do_dia(db, dia, moeda)
         if moeda in gravadas:
+            venda = gravadas[moeda].venda
             gravar_marcas()
-            return _Achada(dia, gravadas[moeda])
-        if MARCA_SEM_BOLETIM in gravadas:
-            continue
+            return _Achada(dia, venda)
+        marca = gravadas.get(MARCA_SEM_BOLETIM)
+        marca_vencida = False
+        if marca is not None:
+            marca_vencida = _marca_vencida(marca.criado_em, _agora_banco())
+            if not marca_vencida:
+                continue
         if _dia_gravado(db, dia):
             # O arquivo do dia já está aqui e não tem a moeda.
             gravar_marcas()
@@ -283,6 +335,8 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
         if vendas is None:
             if recente:
                 _lembrar_recente_sem_boletim(dia)
+            elif marca_vencida:
+                marcas_renovar.append(dia)
             else:
                 marcas_pendentes.append(dia)
             continue
@@ -294,6 +348,7 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
                 CotacaoDia(data=dia, moeda=sigla, venda=venda)
                 for sigla, venda in vendas.items()
             ],
+            remover_marca=dia if marca_vencida else None,
         )
         if moeda not in vendas:
             raise SemCotacao()

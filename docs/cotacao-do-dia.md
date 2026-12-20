@@ -43,7 +43,9 @@ gasto em moeda estrangeira. Substitui a versão que consultava o Olinda
    `cotacoes_dia` (uma linha por moeda), então o segundo pedido do mesmo
    dia — da mesma moeda ou de outra — não chama o Banco Central. Um dia útil
    de 3 ou mais dias atrás que não teve arquivo vira uma linha de marca
-   (`moeda = '---'`, `venda` nula) e também não é consultado de novo.
+   (`moeda = '---'`, `venda` nula). A marca vale por 3 dias: depois disso a
+   rota consulta o Banco Central de novo; outro 404 renova a marca, e um
+   arquivo encontrado apaga a marca e grava as cotações.
 6. **Hoje (e os 2 dias antes) nunca são marcados como vazios.** O boletim
    pode sair mais tarde, ou o 404 pode ser passageiro. Sem ele, a rota
    devolve o último dia útil anterior e só lembra por 10 minutos, em

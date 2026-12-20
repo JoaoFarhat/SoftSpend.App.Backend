@@ -151,10 +151,11 @@ Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
   (commit), com `httpx`, até 5 s por consulta, teto de 15 s para a busca
   inteira e sem redirecionamento. Grava o arquivo inteiro num savepoint
   (`IntegrityError` no único = outro pedido gravou antes; segue). Dia útil
-  sem arquivo de 3+ dias atrás vira linha `moeda = '---'`; hoje e os 2
-  dias antes nunca são marcados (só 10 min em memória, contra 404
-  passageiro ou boletim atrasado). Falha da fonte: nada desta consulta é
-  gravado.
+  sem arquivo de 3+ dias atrás vira linha `moeda = '---'`, revalidada a
+  cada 3 dias (outro 404 renova `criado_em`; arquivo encontrado apaga a
+  marca); hoje e os 2 dias antes nunca são marcados (só 10 min em memória,
+  contra 404 passageiro ou boletim atrasado). Falha da fonte: nada desta
+  consulta é gravado.
 - Testes em `tests/test_cotacao_do_dia.py`, com Banco Central falso e a
   amostra real `tests/fechamento_20261217.csv`.
 
