@@ -52,27 +52,44 @@ migration, então um banco novo pode não ter `alembic_version`. Nesse caso
 
 Cadeia de migrations:
 
-1. `663d2dcc98c8` — baseline (users, ciclos, dias, gastos_dia).
-2. `a1f4c9b2d7e3` — adiciona `comprovante_key` em `gastos_dia`.
+1. `663d2dcc98c8` — baseline do schema criado por `create_all`: completa
+   `users` com `username`, `email`, `senha_hash` e os índices únicos. Num
+   banco existente sem `alembic_version`, sem o `stamp` explicado acima o
+   `upgrade head` falha com `Duplicate column name 'username'` (ou outra
+   coluna de `users`) porque a baseline tenta recriar o que já existe.
+2. `a1f4c9b2d7e3` — adiciona `gastos_dia.comprovante_key`. Sem ela,
+   listar gastos ou anexar nota falha com
+   `Unknown column 'gastos_dia.comprovante_key'`.
 3. `3e17707010d8` — adiciona `client_id` em `ciclos`, `dias` e `gastos_dia`
-   com índices e unique constraints. **Sem essa migration, qualquer rota que
-   toque `client_id` falha com** `Unknown column 'ciclos.client_id' in 'field
+   com índices e unique constraints. Sem ela, qualquer rota que toque
+   `client_id` falha com `Unknown column 'ciclos.client_id' in 'field
    list'` (erro 1054 do MySQL).
 4. `b2c4d6e8f0a1` — muda `users.id` de Integer auto-increment para String(36)
    UUID. Gera UUIDs para usuários existentes e atualiza `ciclos.id_usuario`.
+   Sem ela, o cadastro grava o UUID string num `users.id` inteiro e o MySQL
+   responde `Incorrect integer value ... for column 'id'` (erro 1366).
    **Sem downgrade** — UUIDs não podem ser revertidos para inteiros sequenciais.
 5. `335cdb5f77dd` — converte valores monetários para `DECIMAL(10, 2)`.
-6. `97ea189fc3da` — adiciona `refresh_tokens`.
+   Sem ela não há erro SQL imediato: as colunas ficam `FLOAT` e saldos,
+   totais e relatórios voltam a ter erro de arredondamento binário.
+6. `97ea189fc3da` — adiciona `refresh_tokens`. Sem ela, o login falha ao
+   gravar a sessão com `Table 'softspend.refresh_tokens' doesn't exist`.
 7. `c4d8f2a6b9e0` — adiciona as tabelas Open Finance: conexões Pluggy,
-   cartões de crédito, faturas e transações.
+   cartões de crédito, faturas e transações. Sem ela, as rotas do Open
+   Finance falham com `Table 'softspend.open_finance_connections' doesn't
+   exist` (ou de uma das tabelas filhas) quando `OPEN_FINANCE_ENABLED=true`.
 8. `d6f1a9c3b8e4` — adiciona `expense_transaction_matches`, o vínculo entre
-   gastos do SoftSpend e transações da fatura.
+   gastos do SoftSpend e transações da fatura. Sem ela, a conciliação e
+   `GET /api/open-finance/matches` falham com
+   `Table 'softspend.expense_transaction_matches' doesn't exist`.
 9. `e8a2b5c7d9f1` — adiciona `refresh_tokens.session_id` (indexada, NOT NULL).
    Linhas antigas recebem o próprio `id`. Sem ela, login e qualquer rota
    autenticada falham com `Unknown column 'refresh_tokens.session_id'`.
 10. `f2c4e6a8b0d2` — fatura importada por arquivo (§2.6): `credit_card_accounts`
     ganha `origem` (`PLUGGY`/`FATURA`, default `PLUGGY`) e `conexao_id` passa a
-    aceitar NULL (cartão importado não tem conexão Pluggy). O downgrade apaga
+    aceitar NULL (cartão importado não tem conexão Pluggy). Sem ela, gravar
+    uma fatura importada falha com
+    `Unknown column 'credit_card_accounts.origem'`. O downgrade apaga
     as linhas `FATURA` com as filhas e devolve `conexao_id` a NOT NULL.
 11. `a7c3e9f1b5d2` — assinatura AS1: tabelas `assinaturas` (uma por usuário,
     FK para `users` com `ON DELETE CASCADE`) e `apple_notificacoes`
