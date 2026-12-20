@@ -16,9 +16,9 @@ com login e `exigir_assinatura`. `comprovantes` não vale para o ZIP.
 | Pacote montado (mesmo com nota faltando) | `200`, `application/zip`, `Content-Length`, `X-Accel-Buffering: no` |
 | Viagem de outra pessoa ou inexistente | `404` |
 | Sem assinatura (`BILLING_ENFORCEMENT=on`) | `403 {"detail": "subscription_required"}` |
-| Mais de 400 notas ou mais de 300 MB | `413 {"error": "pacote_grande_demais"}` |
+| Mais de 400 notas ou mais de 300 MB somando notas, PDF, CSV e `FALTANDO.txt` | `413 {"error": "pacote_grande_demais"}` |
 | Sem bucket (`S3_BUCKET`) | `503` "Armazenamento de comprovantes indisponível" |
-| Outro pacote em montagem por mais de 30 s, ou disco sem folga | `503 {"error": "tente_de_novo"}` |
+| Outro pacote em montagem por mais de 30 s, ou disco sem 300 MB + 100 MB livres | `503 {"error": "tente_de_novo"}` |
 | Mais de 5 pacotes na hora (por usuário) | `429` (slowapi, mesmo corpo dos outros limites) |
 
 `formato=pdf` e `formato=csv` não mudam em nada (bytes iguais aos de antes,
@@ -56,7 +56,9 @@ FALTANDO.txt            (só se alguma nota não baixou)
 - Tudo `ZIP_STORED` (JPEG e PDF já são comprimidos; comprimir de novo só gasta
   CPU).
 - As notas vêm só dos gastos do ciclo, que já foi conferido como do usuário
-  (`get_user_ciclo_by_id`); nenhuma key vem do pedido.
+  (`get_user_ciclo_by_id`); nenhuma key vem do pedido. Mesmo assim, uma key
+  gravada fora de `comprovantes/<id do dono do ciclo>/` nunca é baixada: vira
+  linha do `FALTANDO.txt` e o log leva só o id do gasto.
 
 ## 3. Como é montado (`services/export_service.gerar_zip`)
 
@@ -64,15 +66,22 @@ FALTANDO.txt            (só se alguma nota não baixou)
    nada.
 2. Pega a vaga única (`threading.BoundedSemaphore(1)`), esperando até
    `ZIP_ESPERA_VAGA_SEGUNDOS` (30 s); senão `503 tente_de_novo`. Confere se o
-   disco tem 300 MB + 50 MB livres; senão também `503 tente_de_novo`.
+   disco tem 300 MB + 100 MB livres; senão também `503 tente_de_novo`. A folga
+   maior cobre pacotes prontos que continuam ocupando disco durante envios
+   lentos depois que a vaga é solta.
 3. Cria o ZIP com `tempfile.mkstemp` na pasta própria (`ZIP_PASTA`).
-4. Para cada nota, na ordem do "#": `storage_service.baixar_original` copia o
-   original do bucket para um arquivo parcial, em blocos de 1 MB (a nota
-   nunca fica inteira na memória), e só então ele entra no ZIP; o parcial é
-   apagado na hora. Download que falha vira linha do `FALTANDO.txt`, nunca uma
-   entrada cortada no ZIP. O teto de bytes que resta vai como `limite_bytes`:
-   passou (pelo `ContentLength` ou pelo que chegou), `413`.
-5. Gera o PDF (miniaturas só das notas que entraram) e o CSV e grava no ZIP.
+4. Para cada nota cuja key começa com `comprovantes/<id do dono do ciclo>/`,
+   na ordem do "#": `storage_service.baixar_original` copia o original do
+   bucket para um arquivo parcial, em blocos de 1 MB (a nota nunca fica inteira
+   na memória), e só então ele entra no ZIP; o parcial é apagado na hora.
+   Download que falha — ou key fora da pasta do dono — vira linha do
+   `FALTANDO.txt`, nunca uma entrada cortada no ZIP. O teto de bytes que resta
+   vai como `limite_bytes`: passou (pelo `ContentLength` ou pelo que chegou),
+   `413`.
+5. Gera o PDF (miniaturas só das notas que entraram), o CSV e o `FALTANDO.txt`;
+   os bytes deles entram na conta dos 300 MB antes de serem gravados. Depois
+   de fechar, o tamanho final do ZIP é conferido de novo, porque os
+   cabeçalhos e o diretório central também ocupam espaço.
 6. Solta a vaga ao terminar a montagem (não espera o envio).
 
 A vaga é solta antes do envio de propósito: segurar durante um download lento
@@ -95,7 +104,8 @@ conferência de espaço livre do passo 2.
 ## 5. Log
 
 Só `Pacote ZIP montado: N nota(s), M faltando, X bytes, T s`. Nunca título,
-valor, key ou nome de arquivo (`baixar_original` também não loga a key).
+valor, key ou nome de arquivo (`baixar_original` também não loga a key). No
+aviso de key fora da pasta do dono, o único dado variável é o id do gasto.
 
 ## 6. Configuração
 
@@ -103,8 +113,8 @@ valor, key ou nome de arquivo (`baixar_original` também não loga a key).
 | --- | --- | --- |
 | `EXPORT_ZIP_PASTA` | `<tmp do sistema>/softspend-pacotes` | Pasta dos temporários. Tudo nela é apagado na subida da API: não aponte para uma pasta com outros arquivos |
 
-Os tetos (`ZIP_MAX_BYTES`, `ZIP_MAX_NOTAS`, `ZIP_ESPERA_VAGA_SEGUNDOS`) são
-constantes do `export_service.py`.
+Os tetos (`ZIP_MAX_BYTES`, `ZIP_MAX_NOTAS`, `ZIP_ESPERA_VAGA_SEGUNDOS`,
+`ZIP_FOLGA_DISCO_BYTES`) são constantes do `export_service.py`.
 
 ## 7. Limites conhecidos
 

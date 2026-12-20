@@ -186,10 +186,13 @@ login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
 - O PDF ganha miniatura + nome do arquivo e o CSV a coluna "Arquivo do
   comprovante" só dentro do ZIP (`arquivos_zip`); sem ele, `gerar_pdf` e
   `gerar_csv` saem com os bytes de antes.
-- Nota que não baixou: `FALTANDO.txt` e "(indisponível)", status 200.
-- Mais de 400 notas ou 300 MB: `413 pacote_grande_demais`. Um pacote por vez
-  (espera 30 s) e disco com folga, senão `503 tente_de_novo`. Sem bucket:
-  503. `5/hour` por usuário só para `formato=zip` (`exempt_when`).
+- Nota que não baixou — inclusive key fora de `comprovantes/<id do dono>/`,
+  que nunca é baixada e vira log só com o id do gasto: `FALTANDO.txt` e
+  "(indisponível)", status 200.
+- Mais de 400 notas ou 300 MB somando notas, PDF, CSV e `FALTANDO.txt`:
+  `413 pacote_grande_demais`. Um pacote por vez (espera 30 s) e disco com
+  300 MB + 100 MB livres, senão `503 tente_de_novo`. Sem bucket: 503.
+  `5/hour` por usuário só para `formato=zip` (`exempt_when`).
 - O ZIP é apagado no `finally` do envio (`_PacoteTemporarioResponse`), em
   erro e na subida da API (`lifespan` → `limpar_temporarios`); nunca vai
   para o bucket. Log só com contagens, tamanho e tempo.

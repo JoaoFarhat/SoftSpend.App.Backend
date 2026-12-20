@@ -548,9 +548,9 @@ ZIP_MAX_NOTAS = 400
 # Um pacote por vez no servidor (regra 6): o segundo espera ate isto e desiste.
 ZIP_ESPERA_VAGA_SEGUNDOS = 30
 
-# Folga de disco alem do teto do pacote: o pacote e a nota que esta baixando
-# ficam no disco ao mesmo tempo.
-ZIP_FOLGA_DISCO_BYTES = 50 * 1024 * 1024
+# Folga de disco alem do teto do pacote: a vaga e solta antes do envio, entao
+# varios pacotes prontos podem estar saindo ao mesmo tempo em conexoes lentas.
+ZIP_FOLGA_DISCO_BYTES = 100 * 1024 * 1024
 
 # Pasta propria dos temporarios: na subida da API tudo o que estiver nela e
 # sobra de queda e e apagado (`limpar_temporarios`).
@@ -681,6 +681,7 @@ def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int
     faltando: list[tuple[int, date | None, str | None]] = []
     total_notas = 0
     teto = ZIP_MAX_BYTES
+    prefixo_dono = f"comprovantes/{ciclo.id_usuario}/"
 
     with zipfile.ZipFile(caminho, "w", compression=zipfile.ZIP_STORED) as zf:
         for numero, dia, gasto in _gastos_numerados(ciclo):
@@ -688,6 +689,13 @@ def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int
             if not key:
                 continue
             dia_calendario = data_do_dia(dia)
+            if not key.startswith(prefixo_dono):
+                arquivos_zip[key] = None
+                faltando.append((numero, dia_calendario, gasto.titulo))
+                # A key leva o id do usuario e nunca vai para o log.
+                logger.warning("Comprovante fora da pasta do dono ignorado no gasto %s", gasto.id)
+                continue
+
             nome = nome_comprovante(numero, dia_calendario, gasto.titulo, key)
             try:
                 tamanho = _baixar_nota_para_o_pacote(zf, pasta, key, nome, teto - total_notas)
@@ -700,11 +708,18 @@ def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int
                 arquivos_zip[key] = nome
                 total_notas += tamanho
 
-        zf.writestr(NOME_PDF, gerar_pdf(ciclo, arquivos_zip=arquivos_zip))
-        zf.writestr(NOME_CSV, gerar_csv(ciclo, arquivos_zip=arquivos_zip))
-        if faltando:
-            zf.writestr(NOME_FALTANDO, _texto_faltando(faltando))
+        pdf_bytes = gerar_pdf(ciclo, arquivos_zip=arquivos_zip)
+        csv_bytes = gerar_csv(ciclo, arquivos_zip=arquivos_zip)
+        faltando_bytes = _texto_faltando(faltando) if faltando else b""
+        if total_notas + len(pdf_bytes) + len(csv_bytes) + len(faltando_bytes) > teto:
+            raise PacoteGrandeDemais()
 
+        zf.writestr(NOME_PDF, pdf_bytes)
+        zf.writestr(NOME_CSV, csv_bytes)
+        if faltando_bytes:
+            zf.writestr(NOME_FALTANDO, faltando_bytes)
+
+    # Os cabecalhos locais e o diretorio central tambem entram no teto.
     if os.path.getsize(caminho) > teto:
         raise PacoteGrandeDemais()
 

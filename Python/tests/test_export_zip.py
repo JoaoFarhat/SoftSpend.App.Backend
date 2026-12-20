@@ -41,6 +41,19 @@ def _miniatura_jpeg() -> bytes:
     return buffer.getvalue()
 
 
+def _miniatura_jpeg_grande() -> bytes:
+    """JPEG valido acima de 1 MiB, para o PDF passar da folga de 1 MiB."""
+    import random
+
+    from PIL import Image
+
+    aleatorio = random.Random(123)
+    imagem = Image.frombytes("RGB", (1000, 1000), aleatorio.randbytes(1000 * 1000 * 3))
+    buffer = io.BytesIO()
+    imagem.save(buffer, format="JPEG", quality=100)
+    return buffer.getvalue()
+
+
 class _CorpoFalso:
     """Corpo do `get_object` que gera os bytes sob demanda (nada guardado)."""
 
@@ -388,6 +401,35 @@ def test_nota_ausente_gera_faltando_e_status_200(ambiente):
     assert ambiente.sobras() == []
 
 
+def test_key_de_outro_usuario_vira_faltando_sem_chamar_armazenamento(ambiente, caplog):
+    import logging
+
+    import models
+
+    key_outro = f"comprovantes/{USER_B}/77-abcdef123456.jpg"
+    ciclo_id = ambiente.viagem([(date(2026, 12, 8), [("Museu", key_outro)])])
+    gasto = ambiente.session.query(models.Gasto).filter_by(titulo="Museu").one()
+
+    with caplog.at_level(logging.WARNING, logger="services.export_service"):
+        resposta = _pedir_zip(ambiente.como(USER_A), ciclo_id)
+
+    assert resposta.status_code == 200
+    with _abrir(resposta) as zf:
+        assert not any(nome.startswith("comprovantes/") for nome in zf.namelist())
+        assert "001  08/12/2026  Museu" in zf.read("FALTANDO.txt").decode("utf-8-sig")
+        assert "(indisponível)" in _texto_pdf(zf.read("relatorio.pdf"))
+        museu = next(
+            linha for linha in _linhas_csv(zf.read("relatorio.csv"))
+            if len(linha) > 2 and linha[2] == "Museu"
+        )
+        assert museu[-1] == "(indisponível)"
+
+    assert ambiente.s3.pedidos == []
+    avisos = [registro.getMessage() for registro in caplog.records if registro.name == "services.export_service"]
+    assert avisos == [f"Comprovante fora da pasta do dono ignorado no gasto {gasto.id}"]
+    assert ambiente.sobras() == []
+
+
 def test_download_que_cai_no_meio_vira_nota_faltando(ambiente, monkeypatch):
     class _CorpoQueCai(_CorpoFalso):
         def read(self, n=-1):
@@ -423,6 +465,7 @@ def test_tetos_padrao_sao_300_mb_e_400_notas():
 
     assert export_service.ZIP_MAX_BYTES == 300 * 1024 * 1024
     assert export_service.ZIP_MAX_NOTAS == 400
+    assert export_service.ZIP_FOLGA_DISCO_BYTES == 100 * 1024 * 1024
 
 
 def test_mais_de_400_notas_da_413_sem_baixar_nada(ambiente):
@@ -451,6 +494,58 @@ def test_acima_do_teto_de_bytes_da_413_e_o_temporario_some(ambiente, monkeypatch
     assert resposta.status_code == 413
     assert resposta.json()["error"] == "pacote_grande_demais"
     assert ambiente.sobras() == []
+
+
+def test_notas_de_299mb_mais_o_pdf_passam_do_teto(ambiente, monkeypatch):
+    """A soma do teto e do relatorio, sem gravar 299 MB de verdade no teste."""
+    from services import export_service, storage_service
+
+    mb = 1024 * 1024
+    keys = [_key(1), _key(2)]
+    for key in keys:
+        ambiente.s3.conteudos[key] = b"nota"
+    ambiente.s3.miniatura = _miniatura_jpeg_grande()
+    assert len(ambiente.s3.miniatura) > mb
+
+    tamanhos = {keys[0]: 100 * mb, keys[1]: 199 * mb}
+    assert sum(tamanhos.values()) == 299 * mb
+    assert sum(tamanhos.values()) < export_service.ZIP_MAX_BYTES
+
+    def baixar_grande(key, destino, limite_bytes=None):
+        # O contrato de `baixar_original` devolve os bytes escritos; aqui o
+        # tamanho grande e so simulado para o teste nao gravar 299 MB no disco.
+        assert limite_bytes is not None and tamanhos[key] <= limite_bytes
+        destino.write(b"x")
+        return tamanhos[key]
+
+    monkeypatch.setattr(storage_service, "baixar_original", baixar_grande)
+    ciclo_id = ambiente.viagem([(date(2026, 12, 8), [("A", keys[0]), ("B", keys[1])])])
+
+    resposta = _pedir_zip(ambiente.como(USER_A), ciclo_id)
+
+    assert resposta.status_code == 413
+    assert resposta.json()["error"] == "pacote_grande_demais"
+    assert ambiente.sobras() == []
+
+
+def test_disco_cheio_da_503_e_nao_deixa_temporario(ambiente, monkeypatch):
+    from types import SimpleNamespace
+
+    from services import export_service
+
+    mb = 1024 * 1024
+    livre = export_service.ZIP_MAX_BYTES + 99 * mb
+    uso = SimpleNamespace(total=livre, used=0, free=livre)
+    monkeypatch.setattr(export_service.shutil, "disk_usage", lambda caminho: uso)
+    ciclo_id = ambiente.viagem([(date(2026, 12, 8), [("Café", None)])])
+
+    resposta = _pedir_zip(ambiente.como(USER_A), ciclo_id)
+
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == "tente_de_novo"
+    assert ambiente.sobras() == []
+    assert export_service._vaga_pacote.acquire(timeout=0)
+    export_service._vaga_pacote.release()
 
 
 def test_baixar_original_para_no_limite_mesmo_sem_tamanho_declarado(ambiente, monkeypatch):
