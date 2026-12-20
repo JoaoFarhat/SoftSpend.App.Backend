@@ -127,17 +127,17 @@ def _lote_100_dias(inicio: date):
     ]
 
 
-def _gravar_100_dias_com_2_gastos(ambiente, ciclo_id: int, inicio: date):  # noqa: F811
+def _gravar_2_gastos_por_dia(ambiente, ciclo_id: int, dias: list[dict], inicio: date):
     sessao = ambiente.session
     ciclo = sessao.get(models.Ciclo, ciclo_id)
     ciclo.gasto_total = Decimal("2000.00")
 
     gastos_para_match = []
-    for indice in range(100):
-        data_dia = inicio + timedelta(days=indice)
+    for indice, dia in enumerate(dias):
         gastos = [
             models.Gasto(
                 client_id=f"gasto-{indice}-{numero}",
+                dia_id=dia["id"],
                 titulo=f"Gasto {indice}-{numero}",
                 valor=Decimal("10.00"),
                 categoria="ALIMENTACAO",
@@ -146,16 +146,13 @@ def _gravar_100_dias_com_2_gastos(ambiente, ciclo_id: int, inicio: date):  # noq
         ]
         if indice == 0:
             gastos_para_match = gastos
-        sessao.add(
-            models.Dia(
-                client_id=f"dia-{indice}",
-                data=datetime.combine(data_dia, time.min, tzinfo=timezone.utc),
-                data_dia=data_dia,
-                saldo=Decimal("80.00"),
-                ciclo_id=ciclo_id,
-                gastos=gastos,
-            )
-        )
+        sessao.add_all(gastos)
+    sessao.query(models.Dia).filter(
+        models.Dia.id.in_([dia["id"] for dia in dias])
+    ).update(
+        {models.Dia.saldo: models.Dia.saldo - Decimal("20.00")},
+        synchronize_session=False,
+    )
     sessao.flush()
 
     cartao = models.CreditCardAccount(
@@ -191,10 +188,17 @@ def test_reenvio_de_100_dias_com_gastos_faz_no_maximo_6_selects(ambiente):  # no
     ciclo = client.post("/ciclos", json=_ciclo_payload()).json()
     inicio = date(2026, 11, 1)
     lote = _lote_100_dias(inicio)
-    _gravar_100_dias_com_2_gastos(ambiente, ciclo["id"], inicio)
 
     primeiro = client.post(f"/ciclos/{ciclo['id']}/dias/lote", json=lote)
     assert primeiro.status_code == 200
+    assert len(primeiro.json()) == 100
+    assert all(dia["gastos"] == [] for dia in primeiro.json())
+
+    _gravar_2_gastos_por_dia(ambiente, ciclo["id"], primeiro.json(), inicio)
+
+    referencia = client.get(f"/ciclos/{ciclo['id']}/dias", params={"limit": 100})
+    assert referencia.status_code == 200
+    assert len(referencia.json()) == 100
 
     with _medir_selects(ambiente) as selects:
         segundo = client.post(f"/ciclos/{ciclo['id']}/dias/lote", json=lote)
@@ -206,5 +210,5 @@ def test_reenvio_de_100_dias_com_gastos_faz_no_maximo_6_selects(ambiente):  # no
         gasto["open_finance_match"] is not None
         for gasto in segundo.json()[0]["gastos"]
     )
-    assert segundo.json() == primeiro.json()
+    assert segundo.json() == referencia.json()
     assert len(selects) <= 6, selects
