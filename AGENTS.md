@@ -173,6 +173,32 @@ para 20 fica para depois da confirmação de que os apps publicados já
 paginam. O CORS expõe `X-Proximo-Antes-De` para clientes web.
 Testes em `tests/test_ciclos_resumo.py`.
 
+## Pacote ZIP do export (servidor)
+
+Spec: `docs/pacote-zip.md`. `GET /ciclos/{id}/export?formato=zip` (mesma rota,
+login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
+`comprovantes/NNN_AAAA-MM-DD_titulo.ext`, com `NNN` igual à coluna "#" do PDF.
+
+- `export_service.gerar_zip` monta num temporário em `ZIP_PASTA`
+  (`EXPORT_ZIP_PASTA`, padrão `<tmp>/softspend-pacotes`), `ZIP_STORED`;
+  `storage_service.baixar_original` copia cada nota em blocos de 1 MB para
+  um arquivo parcial (nunca a nota inteira na memória).
+- O PDF ganha miniatura + nome do arquivo e o CSV a coluna "Arquivo do
+  comprovante" só dentro do ZIP (`arquivos_zip`); sem ele, `gerar_pdf` e
+  `gerar_csv` saem com os bytes de antes.
+- Nota que não baixou — inclusive key fora de `comprovantes/<id do dono>/`,
+  que nunca é baixada e vira log só com o id do gasto: `FALTANDO.txt` e
+  "(indisponível)", status 200.
+- Mais de 400 notas ou 300 MB somando notas, PDF, CSV e `FALTANDO.txt`:
+  `413 pacote_grande_demais`. Um pacote por vez (espera 30 s) e disco com
+  300 MB + 100 MB livres, senão `503 tente_de_novo`. Sem bucket: 503.
+  `5/hour` por usuário só para `formato=zip` (`exempt_when`).
+- O ZIP é apagado no `finally` do envio (`_PacoteTemporarioResponse`), em
+  erro e na subida da API (`lifespan` → `limpar_temporarios`); nunca vai
+  para o bucket. Log só com contagens, tamanho e tempo.
+- Testes em `tests/test_export_zip.py` (S3 falso). A comparação de bytes do
+  PDF/CSV usa a cópia congelada `tests/dados/export_service_antes.py`.
+
 ## Isolamento por usuário (UUID)
 
 O `User.id` no backend é UUID string. Cada usuário tem identificador globalmente
