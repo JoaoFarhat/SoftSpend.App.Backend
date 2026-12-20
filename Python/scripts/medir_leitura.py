@@ -15,9 +15,11 @@ para fatura, uma linha por lançamento com `arquivo` repetido):
 
 `tipo` é opcional: linha com `compras`/`total` entra como fatura e as demais
 como comprovante. `senha` também é opcional e só serve para abrir PDF
-protegido. A saída tem só taxas, médias de tokens/custo e as linhas do
-gabarito cujo título precisa de revisão manual — nunca nome de arquivo,
-título, valor, descrição, conteúdo lido ou senha.
+protegido. `valor` e `total` precisam ter exatamente duas casas depois do
+separador decimal, com separador de milhar opcional. A saída tem só taxas,
+médias de tokens/custo e as linhas do gabarito cujo título precisa de revisão
+manual — nunca nome de arquivo, título, valor, descrição, conteúdo lido ou
+senha.
 
 Os preços padrão são os do Haiku 5.5 (US$ 0,10/0,50 por milhão de tokens de
 entrada/saída). Para medir outro modelo, passe `--preco-entrada-milhao` e
@@ -46,27 +48,18 @@ PRECO_SAIDA_PADRAO = Decimal("0.50")
 CENTAVO = Decimal("0.01")
 MILHAO = Decimal("1000000")
 
-_RE_MILHAR_PONTO = re.compile(r"^-?[1-9]\d{0,2}(\.\d{3})+$")
-_RE_MILHAR_VIRGULA = re.compile(r"^-?[1-9]\d{0,2}(,\d{3})+$")
+_RE_DECIMAL_VIRGULA = re.compile(r"^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d{2}$")
+_RE_DECIMAL_PONTO = re.compile(r"^-?(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$")
 _RE_NAO_ALFANUMERICO = re.compile(r"[^a-z0-9]+")
 
 _ALIASES = {
-    "arquivo": "arquivo",
-    "file": "arquivo",
-    "nome_arquivo": "arquivo",
     "tipo": "tipo",
+    "arquivo": "arquivo",
     "titulo": "titulo",
     "valor": "valor",
     "categoria": "categoria",
     "compras": "compras",
-    "numero_compras": "compras",
-    "n_compras": "compras",
-    "n_de_compras": "compras",
-    "qtd_compras": "compras",
-    "quantidade_compras": "compras",
     "total": "total",
-    "total_fatura": "total",
-    "valor_total": "total",
     "senha": "senha",
 }
 
@@ -168,24 +161,19 @@ def _decimal_do_texto(texto: str) -> Decimal | None:
     texto = texto.strip().replace("R$", "").replace(" ", "")
     if not texto:
         return None
-    if _RE_MILHAR_PONTO.match(texto):
-        texto = texto.replace(".", "")
-    elif _RE_MILHAR_VIRGULA.match(texto):
+    if _RE_DECIMAL_VIRGULA.match(texto):
+        texto = texto.replace(".", "").replace(",", ".")
+    elif _RE_DECIMAL_PONTO.match(texto):
         texto = texto.replace(",", "")
-    elif "," in texto and "." in texto:
-        if texto.rfind(",") > texto.rfind("."):
-            texto = texto.replace(".", "").replace(",", ".")
-        else:
-            texto = texto.replace(",", "")
-    elif "," in texto:
-        texto = texto.replace(",", ".")
+    else:
+        return None
     try:
         numero = Decimal(texto)
     except InvalidOperation:
         return None
     if not numero.is_finite():
         return None
-    return numero.quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    return numero
 
 
 def _decimal_obrigatorio(texto: str, linha: int, coluna: str) -> Decimal:
@@ -217,9 +205,9 @@ def _tipo_explicito(linha: _LinhaGabarito) -> str | None:
     if not bruto:
         return None
     tipo = _chave(bruto)
-    if tipo in {"fatura", "invoice"}:
+    if tipo == "fatura":
         return "fatura"
-    if tipo in {"comprovante", "nota", "recibo", "receipt"}:
+    if tipo in {"comprovante", "nota", "recibo"}:
         return "comprovante"
     raise ErroGabarito(f"linha {linha.numero}: tipo inválido")
 
@@ -236,6 +224,9 @@ def carregar_gabarito(caminho: Path) -> tuple[list[ComprovanteEsperado], list[Fa
             cabecalho = next((linha for linha in amostra.splitlines() if linha.strip()), "")
             delimitador = ";" if cabecalho.count(";") > cabecalho.count(",") else ","
             leitor = csv.DictReader(arquivo, delimiter=delimitador)
+            for nome_coluna in leitor.fieldnames or []:
+                if nome_coluna is None or _chave(nome_coluna) not in _ALIASES:
+                    raise ErroGabarito("linha 1: coluna desconhecida")
             linhas: list[_LinhaGabarito] = []
             for numero, bruta in enumerate(leitor, start=2):
                 campos: dict[str, str] = {}
