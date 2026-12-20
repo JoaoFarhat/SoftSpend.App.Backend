@@ -51,6 +51,9 @@ EMISSORES_GOOGLE = ("accounts.google.com", "https://accounts.google.com")
 TIMEOUT_SEGUNDOS = 10
 INTERVALO_BUSCA_JWKS_SEGUNDOS = 300
 CACHE_JWKS_SEGUNDOS = 3600
+# A chave vencida é só uma reserva para uma queda curta do Google. Sem este
+# teto, uma chave que o Google tirou do JWKS continuaria aceita para sempre.
+CACHE_JWKS_RESERVA_SEGUNDOS = 24 * 60 * 60
 
 # `subscriptionState` da subscriptionsv2.
 ESTADO_PENDENTE = "SUBSCRIPTION_STATE_PENDING"
@@ -403,7 +406,10 @@ def _chave_em_cache(kid: str, agora: float, aceitar_vencida: bool = False):
     with _jwks_lock:
         if _jwks_carregado_em is None:
             return None
-        if not aceitar_vencida and agora - _jwks_carregado_em >= CACHE_JWKS_SEGUNDOS:
+        validade = (
+            CACHE_JWKS_RESERVA_SEGUNDOS if aceitar_vencida else CACHE_JWKS_SEGUNDOS
+        )
+        if agora - _jwks_carregado_em >= validade:
             return None
         return _jwks_chaves.get(kid)
 

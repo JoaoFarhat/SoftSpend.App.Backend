@@ -135,6 +135,24 @@ def test_cache_vencido_com_busca_falhando_usa_chave_conhecida(
     assert jwks_falso.cliente.buscas == 2
 
 
+def test_chave_de_reserva_para_de_valer_depois_de_um_dia(
+    jwks_falso, pares_rsa
+):
+    privada, chave = pares_rsa["a"]
+    jwks_falso.cliente.chaves = {"kid-a": chave}
+    token = _token(privada, "kid-a")
+
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 1
+
+    jwks_falso.relogio[0] += gp.CACHE_JWKS_RESERVA_SEGUNDOS + 1
+    jwks_falso.cliente.erro = jwt.PyJWKClientConnectionError("sem rede")
+
+    with pytest.raises(gp.GoogleIndisponivel):
+        gp._claims_do_token(token)
+    assert jwks_falso.cliente.buscas == 2
+
+
 def test_cache_vencido_com_busca_falhando_e_kid_desconhecido_da_503(
     jwks_falso, pares_rsa
 ):

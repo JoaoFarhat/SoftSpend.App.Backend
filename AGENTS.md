@@ -455,7 +455,9 @@ assinatura é da conta e vale nas duas lojas, na **mesma linha** de
   (`subscriptionsv2.get`, `acknowledge`, token OIDC do Pub/Sub), por `urllib`
   (o `httpx` loga a URL com o token). Fábricas trocadas nos testes:
   `obter_cliente_google()` e `_claims_do_token(token)`. Nunca loga o
-  `purchase_token` inteiro (`token_curto`) nem as credenciais.
+  `purchase_token` inteiro (`token_curto`) nem as credenciais. As chaves
+  públicas do OIDC valem 1 h em memória; a cópia vencida é reserva por no
+  máximo 24 h numa queda do Google.
 - `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
   produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
   409 token de outra conta, 503 sem configuração ou Google fora.
