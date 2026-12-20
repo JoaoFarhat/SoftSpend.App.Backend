@@ -127,11 +127,13 @@ Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
 `cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
 Olinda (`https://olinda.bcb.gov.br`), com timeout de no máximo 5 s por
 consulta, teto de 15 s para a busca inteira e sem seguir redirecionamento,
-escolhe o fechamento PTAX de venda do último dia útil (recuando até 7
-dias) e guarda a resposta por 1 h em memória; se o
-Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
-`data` original. Sem migration e sem variável de ambiente. Testes em
-`tests/test_cotacao.py`, com `httpx` falso.
+escolhe só o boletim tipado como fechamento PTAX de venda do último dia
+útil (recuando até 7 dias) e guarda a resposta por 1 h em memória —
+inclusive o negativo de uma busca completa sem PTAX. Se o Banco Central
+falhar e houver cotação guardada, mesmo vencida, ela volta com a `data`
+original. Pedidos simultâneos da mesma moeda passam um de cada vez pela
+renovação e relêem o cache antes de tentar a fonte. Sem migration e sem
+variável de ambiente. Testes em `tests/test_cotacao.py`, com `httpx` falso.
 
 ## Data do dia (servidor)
 
