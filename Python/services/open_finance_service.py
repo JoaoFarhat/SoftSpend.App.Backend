@@ -31,6 +31,14 @@ class PluggyRequestError(Exception):
         self.detail = detail
 
 
+class ItemSemUsuario(ValueError):
+    """Item do Pluggy sem `clientUserId` e sem conexão gravada.
+
+    Subclasse de `ValueError` para a sincronização manual seguir respondendo
+    403; o worker dos eventos (`pluggy_eventos_service`) não tenta de novo.
+    """
+
+
 def _credenciais() -> tuple[str, str]:
     client_id = os.getenv("PLUGGY_CLIENT_ID")
     client_secret = os.getenv("PLUGGY_CLIENT_SECRET")
@@ -340,7 +348,7 @@ def _persistir_importacao(dados: dict[str, Any]) -> dict[str, int | str]:
             or (existente.user_id if existente else None)
         )
         if not user_id:
-            raise ValueError("Item do Pluggy não possui usuário associado")
+            raise ItemSemUsuario("Item do Pluggy não possui usuário associado")
 
         connector = item.get("connector") or {}
         conexao = open_finance_repository.upsert_conexao(
@@ -533,6 +541,11 @@ def _remover_transacoes(item_id: str, account_id: str, transaction_ids: list[str
 async def _sincronizar_item_com_log(
     item_id: str | None, event_client_user_id: str | None = None
 ) -> None:
+    """Sincroniza o item; na falha marca a conexão com erro e relança.
+
+    Relança para o worker de `pluggy_eventos_service` registrar a falha e
+    tentar de novo (antes a exceção era engolida e o evento se perdia).
+    """
     if not item_id:
         return
     try:
@@ -544,9 +557,21 @@ async def _sincronizar_item_com_log(
             "Falha ao sincronizar item do Pluggy",
             extra={"item_id": item_id, "error": str(exc)},
         )
-        await run_in_threadpool(
-            _atualizar_status_item, item_id, "ERROR", "SYNC_ERROR", str(exc)[:500]
-        )
+        try:
+            await run_in_threadpool(
+                _atualizar_status_item,
+                item_id,
+                "ERROR",
+                "SYNC_ERROR",
+                str(exc)[:500],
+            )
+        except Exception:
+            # Banco fora do ar, por exemplo: o erro que importa é o original.
+            logger.warning(
+                "Não foi possível marcar a conexão Pluggy com erro",
+                extra={"item_id": item_id},
+            )
+        raise
 
 
 async def _handle_item_created(evento: dict[str, Any]) -> None:
@@ -635,6 +660,11 @@ _EVENT_HANDLERS = {
 
 
 async def processar_evento(evento: dict[str, Any]) -> None:
+    """Aplica um evento do webhook. Idempotente; a falha sobe ao chamador.
+
+    Quem chama é o worker de `pluggy_eventos_service`, que grava a falha e
+    agenda nova tentativa. Evento de tipo desconhecido não é erro: é ignorado.
+    """
     event_name = evento.get("event")
     handler = _EVENT_HANDLERS.get(event_name)
     if handler is None:
@@ -644,14 +674,4 @@ async def processar_evento(evento: dict[str, Any]) -> None:
         )
         return
 
-    try:
-        await handler(evento)
-    except Exception:
-        logger.exception(
-            "Falha ao processar evento Pluggy",
-            extra={
-                "event": event_name,
-                "event_id": evento.get("eventId"),
-                "item_id": evento.get("itemId"),
-            },
-        )
+    await handler(evento)

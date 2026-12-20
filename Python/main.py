@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +30,7 @@ from middlewares import (
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
-from services import comprovante_cleanup
+from services import comprovante_cleanup, pluggy_eventos_service
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -40,7 +41,22 @@ OPEN_FINANCE_ENABLED = (
     os.getenv("OPEN_FINANCE_ENABLED", "false").lower() == "true"
 )
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Worker dos eventos do webhook do Pluggy (`pluggy_eventos_service`): ao
+    # subir já processa o que ficou pendente do processo anterior.
+    tarefa = None
+    if OPEN_FINANCE_ENABLED:
+        tarefa = pluggy_eventos_service.iniciar_worker()
+    try:
+        yield
+    finally:
+        if tarefa is not None:
+            await pluggy_eventos_service.parar_worker(tarefa)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     docs_url="/docs" if DOCS_ENABLED else None,
     redoc_url="/redoc" if DOCS_ENABLED else None,
     openapi_url="/openapi.json" if DOCS_ENABLED else None,
