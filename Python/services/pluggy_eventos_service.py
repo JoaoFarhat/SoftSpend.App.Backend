@@ -13,7 +13,9 @@ compra apagada no app para sempre. Agora:
    (`reservar`: `SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE` condicional,
    de modo que dois workers nunca pegam o mesmo), processa com
    `open_finance_service.processar_evento` e marca `feito`, ou `falhou` com a
-   próxima tentativa em espera crescente (`espera`) até `TETO_TENTATIVAS`;
+   próxima tentativa em espera crescente (`espera`) até `TETO_TENTATIVAS`
+   (trava vencida no teto vira `falhou` sem nova tentativa, para um evento
+   que derruba o processo não rodar para sempre);
 3. ao subir, o worker roda na hora e pega os pendentes deixados pelo processo
    anterior. Evento que estava `processando` quando o processo morreu volta a
    ser elegível quando a `travado_ate` vence; num desligamento normal o
@@ -155,6 +157,29 @@ def _candidato(db: Session, agora: datetime) -> int | None:
     ).scalar()
 
 
+def _desistir_trava_vencida_no_teto(
+    db: Session, evento_id: int, agora: datetime
+) -> bool:
+    """Encerra um evento cuja trava venceu depois da última tentativa."""
+    resultado = db.execute(
+        update(PluggyEvento)
+        .where(
+            PluggyEvento.id == evento_id,
+            PluggyEvento.status == PROCESSANDO,
+            PluggyEvento.travado_ate <= agora,
+            PluggyEvento.tentativas >= TETO_TENTATIVAS,
+        )
+        .values(
+            status=FALHOU,
+            proxima_tentativa=None,
+            travado_ate=None,
+            erro="TetoDeTentativas: trava vencida",
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return resultado.rowcount == 1
+
+
 def _tomar(db: Session, evento_id: int, agora: datetime) -> bool:
     """Marca `processando` só se o evento ainda estiver elegível.
 
@@ -183,6 +208,9 @@ def reservar(db: Session, agora: datetime | None = None) -> Reserva | None:
         if evento_id is None:
             db.commit()
             return None
+        if _desistir_trava_vencida_no_teto(db, evento_id, agora):
+            db.commit()
+            continue
         tomou = _tomar(db, evento_id, agora)
         db.commit()
         if not tomou:
