@@ -338,7 +338,6 @@ def test_pdf_mostra_original_sob_o_valor_e_total_soma_so_valor(ambiente):
     reais_db = ambiente.session.get(models.Gasto, gasto_reais["id"])
     paragrafo = export_service._celula_valor(euro_db, export_service._estilos())
     assert "R$ 77,63<br/>" in paragrafo.text
-    assert "€ 12,50 a 6,21" in paragrafo.text
     assert export_service._texto_moeda_original(reais_db) is None
 
     with trava_pdfium:
@@ -351,6 +350,7 @@ def test_pdf_mostra_original_sob_o_valor_e_total_soma_so_valor(ambiente):
         finally:
             documento.close()
 
+    assert "€ 12,50 a 6,21" in texto
     assert texto.count("R$ 87,63") >= 2
     assert "R$ 22,50" not in texto
 
