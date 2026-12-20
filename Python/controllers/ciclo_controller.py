@@ -1,7 +1,7 @@
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
@@ -49,14 +49,68 @@ def get_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db), us
     return ciclo
 
 
+ERRO_PACOTE_GRANDE = "pacote_grande_demais"
+ERRO_TENTE_DE_NOVO = "tente_de_novo"
+
+
+class _PacoteTemporarioResponse(FileResponse):
+    """Envia o ZIP do disco e apaga o arquivo no fim, mesmo se o envio cair.
+
+    O `background` do `FileResponse` nao roda quando o cliente desconecta no
+    meio (o `send` levanta antes); o `finally` roda sempre.
+    """
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            export_service.apagar_pacote(self.path)
+
+
+def _so_pacote_zip_conta(request: Request) -> bool:
+    # O limite de 5 por hora e so do ZIP; PDF e CSV ficam isentos.
+    return request.query_params.get("formato") != "zip"
+
+
+def _disposicao(nome: str) -> str:
+    return f"attachment; filename*=UTF-8''{quote(nome)}"
+
+
+def _responder_pacote(ciclo) -> FileResponse:
+    try:
+        caminho = export_service.gerar_zip(ciclo)
+    except export_service.ArmazenamentoIndisponivel:
+        raise HTTPException(status_code=503, detail="Armazenamento de comprovantes indisponível")
+    except export_service.PacoteGrandeDemais:
+        raise HTTPException(status_code=413, detail=ERRO_PACOTE_GRANDE)
+    except export_service.PacoteOcupado:
+        raise HTTPException(status_code=503, detail=ERRO_TENTE_DE_NOVO)
+
+    try:
+        return _PacoteTemporarioResponse(
+            caminho,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": _disposicao(export_service.nome_arquivo(ciclo, "zip")),
+                # O nginx repassa o arquivo sem guardar uma copia no disco dele.
+                "X-Accel-Buffering": "no",
+            },
+        )
+    except BaseException:
+        export_service.apagar_pacote(caminho)
+        raise
+
+
 @router.get("/ciclos/{ciclo_id}/export", dependencies=[Depends(exigir_assinatura)])
 # Gerar PDF com comprovantes envolve varios downloads do bucket; limite mais
 # apertado que as leituras normais.
 @limiter.limit("10/minute")
+# Pacote ZIP: limite proprio por usuario (docs/pacote-zip.md, regra 6).
+@limiter.limit("5/hour", exempt_when=_so_pacote_zip_conta)
 def exportar_ciclo(
     request: Request,
     ciclo_id: int,
-    formato: str = Query("pdf", pattern="^(pdf|csv)$"),
+    formato: str = Query("pdf", pattern="^(pdf|csv|zip)$"),
     comprovantes: str = Query("imagem", pattern="^(imagem|link|nenhum)$"),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
@@ -66,10 +120,16 @@ def exportar_ciclo(
     Handler sincrono de proposito: boto3, Pillow e ReportLab sao bloqueantes,
     entao o FastAPI executa isso no threadpool. Como `async def`, uma exportacao
     longa travaria o event loop e, com ele, a API inteira.
+
+    `formato=zip` devolve o pacote com PDF, CSV e as notas originais
+    (`docs/pacote-zip.md`); `comprovantes` nao vale para ele.
     """
     ciclo = ciclo_service.get_user_ciclo_by_id(db, ciclo_id, user_id)
     if not ciclo:
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
+
+    if formato == "zip":
+        return _responder_pacote(ciclo)
 
     if formato == "csv":
         conteudo = export_service.gerar_csv(ciclo)
