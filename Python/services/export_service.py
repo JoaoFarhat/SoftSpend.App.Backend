@@ -103,12 +103,16 @@ def _moeda(valor: Decimal | None) -> str:
     return "-R$ " + numero[1:] if numero.startswith("-") else "R$ " + numero
 
 
+def _tem_moeda_original_completa(gasto: models.Gasto) -> bool:
+    return bool(
+        gasto.moeda_original
+        and gasto.valor_original is not None
+        and gasto.cotacao is not None
+    )
+
+
 def _texto_moeda_original(gasto: models.Gasto) -> str | None:
-    if (
-        not gasto.moeda_original
-        or gasto.valor_original is None
-        or gasto.cotacao is None
-    ):
+    if not _tem_moeda_original_completa(gasto):
         return None
 
     simbolo = SIMBOLOS_MOEDA.get(gasto.moeda_original, gasto.moeda_original)
@@ -142,11 +146,7 @@ def _valor_csv(valor, casas: int = 2) -> str:
 
 
 def _campos_moeda_csv(gasto: models.Gasto) -> list[str]:
-    if (
-        not gasto.moeda_original
-        or gasto.valor_original is None
-        or gasto.cotacao is None
-    ):
+    if not _tem_moeda_original_completa(gasto):
         return ["", "", ""]
     return [
         _celula_csv(gasto.moeda_original),
