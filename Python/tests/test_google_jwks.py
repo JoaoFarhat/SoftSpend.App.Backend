@@ -18,10 +18,13 @@ class ClienteJwksFalso:
     def __init__(self):
         self.chaves = {}
         self.buscas = 0
+        self.erro = None
 
     def get_signing_keys(self, refresh=False):
         assert refresh is True
         self.buscas += 1
+        if self.erro is not None:
+            raise self.erro
         return list(self.chaves.values())
 
 
@@ -113,6 +116,67 @@ def test_cache_de_uma_hora_expira_e_busca_as_chaves_de_novo(jwks_falso, pares_rs
     jwks_falso.relogio[0] += gp.CACHE_JWKS_SEGUNDOS + 1
     assert gp._claims_do_token(token)["sub"] == "usuario"
     assert jwks_falso.cliente.buscas == 2
+
+
+def test_cache_vencido_com_busca_falhando_usa_chave_conhecida(
+    jwks_falso, pares_rsa
+):
+    privada, chave = pares_rsa["a"]
+    jwks_falso.cliente.chaves = {"kid-a": chave}
+    token = _token(privada, "kid-a")
+
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 1
+
+    jwks_falso.relogio[0] += gp.CACHE_JWKS_SEGUNDOS + 60
+    jwks_falso.cliente.erro = jwt.PyJWKClientConnectionError("sem rede")
+
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 2
+
+
+def test_cache_vencido_com_busca_falhando_e_kid_desconhecido_da_503(
+    jwks_falso, pares_rsa
+):
+    privada, chave = pares_rsa["a"]
+    privada_desconhecida, _ = pares_rsa["b"]
+    jwks_falso.cliente.chaves = {"kid-a": chave}
+
+    assert gp._claims_do_token(_token(privada, "kid-a"))["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 1
+
+    jwks_falso.relogio[0] += gp.CACHE_JWKS_SEGUNDOS + 60
+    jwks_falso.cliente.erro = jwt.PyJWKClientConnectionError("sem rede")
+
+    with pytest.raises(gp.GoogleIndisponivel):
+        gp._claims_do_token(_token(privada_desconhecida, "kid-b"))
+    assert jwks_falso.cliente.buscas == 2
+
+
+def test_cache_vencido_com_busca_negada_usa_chave_conhecida_sem_nova_busca(
+    jwks_falso, pares_rsa
+):
+    privada, chave = pares_rsa["a"]
+    jwks_falso.cliente.chaves = {"kid-a": chave}
+    token = _token(privada, "kid-a")
+
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 1
+
+    jwks_falso.relogio[0] += gp.CACHE_JWKS_SEGUNDOS + 1
+    jwks_falso.cliente.erro = jwt.PyJWKClientConnectionError("sem rede")
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == 2
+
+    jwks_falso.relogio[0] += 60
+    buscas_ate_a_falha = jwks_falso.cliente.buscas
+
+    assert gp._claims_do_token(token)["sub"] == "usuario"
+    assert jwks_falso.cliente.buscas == buscas_ate_a_falha
+
+    with pytest.raises(gp.TokenPubSubInvalido):
+        gp._claims_do_token(_token(privada, "kid-aleatorio"))
+    assert jwks_falso.cliente.buscas == buscas_ate_a_falha
 
 
 def test_rotacao_real_de_chave_depois_de_cinco_minutos_e_aceita(
