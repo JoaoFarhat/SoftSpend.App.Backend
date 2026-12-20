@@ -260,6 +260,30 @@ def test_teto_de_tentativas_para_de_tentar(fabrica, processados, relogio):
 
 
 @pytest.mark.parametrize(
+    "tentativas", [svc.TETO_TENTATIVAS, svc.TETO_TENTATIVAS + 1]
+)
+def test_trava_vencida_no_teto_falha_sem_nova_tentativa(
+    fabrica, processados, relogio, tentativas
+):
+    _gravar(fabrica, {"event": "item/updated", "eventId": "ev-1"})
+    with fabrica() as db:
+        linha = db.query(models.PluggyEvento).one()
+        linha.status = "processando"
+        linha.tentativas = tentativas
+        linha.travado_ate = AGORA - timedelta(seconds=1)
+        db.commit()
+
+    assert _processar(fabrica) == 0
+
+    linha = _linhas(fabrica)[0]
+    assert (linha.status, linha.tentativas) == ("falhou", tentativas)
+    assert linha.proxima_tentativa is None
+    assert linha.travado_ate is None
+    assert "TetoDeTentativas" in linha.erro
+    assert processados["eventos"] == []
+
+
+@pytest.mark.parametrize(
     "erro, definitivo",
     [
         (PluggyRequestError(404, "Falha na API do Pluggy"), True),
