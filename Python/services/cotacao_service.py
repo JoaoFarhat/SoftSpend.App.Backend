@@ -1,51 +1,68 @@
-"""Cotação PTAX de venda do Banco Central (`docs/cotacao.md`).
+"""Cotação do dia pelo fechamento PTAX do Banco Central (`docs/cotacao-do-dia.md`).
 
-Busca só no host oficial do Olinda, sem seguir redirecionamento e com no
-máximo 5 segundos por chamada. A última cotação lida fica 1 hora em
-memória por moeda: dentro da validade ela nem vai à rede; vencida, ela
-ainda é o fallback se o Banco Central não responder. A busca inteira tem
-teto de 15 segundos para não prender uma thread da API.
+Fonte única: o arquivo `https://www4.bcb.gov.br/Download/fechamento/AAAAMMDD.csv`
+do dia do boletim (sem cabeçalho, `;`, 8 colunas, vírgula decimal). A coluna
+usada é a de venda. Cada arquivo baixado fica gravado em `cotacoes_dia`
+(todas as moedas dele), então um pedido repetido não volta ao Banco Central.
+
+A busca no Banco Central roda sem transação aberta no banco (o que estiver
+aberto é encerrado antes), tem teto de 5 segundos por consulta e de 15
+segundos no total, sem seguir redirecionamento. Se ela falhar, nada desta
+consulta é gravado.
 """
 
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import httpx
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from dtos.cotacao import CotacaoResponse
 from dtos.tipos import MOEDA_PADRAO, arredondar_cotacao, validar_moeda
+from models.cotacao import MARCA_SEM_BOLETIM, CotacaoDia
 
 logger = logging.getLogger(__name__)
 
-HOST_BANCO_CENTRAL = "https://olinda.bcb.gov.br"
-URL_COTACAO_MOEDA_DIA = (
-    f"{HOST_BANCO_CENTRAL}/olinda/servico/PTAX/versao/v1/odata/CotacaoMoedaDia"
-)
+URL_FECHAMENTO = "https://www4.bcb.gov.br/Download/fechamento/{:%Y%m%d}.csv"
 TIMEOUT_SEGUNDOS = 5.0
 TIMEOUT_TOTAL_SEGUNDOS = 15.0
-CACHE_VALIDADE = timedelta(hours=1)
+# Do dia pedido até o dia exatamente 7 dias antes (Carnaval com fim de
+# semana são 4 dias seguidos sem boletim).
 RECUO_MAXIMO_DIAS = 7
+# Mesmo limite do `data_local` do dia (±5 anos).
+ANTIGUIDADE_MAXIMA = timedelta(days=5 * 366)
+# Dia recente sem boletim (hoje e os 2 dias antes) nunca vira marca no
+# banco: o boletim pode sair mais tarde ou o 404 pode ser passageiro. Fica
+# só lembrado em memória por este tempo, para cada pedido da manhã não ir
+# ao Banco Central só para ouvir 404 de novo.
+DIAS_SEM_MARCA = 2
+HOJE_SEM_BOLETIM_VALIDADE = timedelta(minutes=10)
 FUSO_BANCO_CENTRAL = ZoneInfo("America/Sao_Paulo")
-
-# Recurso `Moedas` da PTAX em 14/12/2026. Das moedas que o app aceita,
-# ficam de fora ARS, UYU, PYG, CLP, COP, MXN e CNY (`docs/cotacao.md`).
-MOEDAS_COM_PTAX = frozenset({"AUD", "CAD", "CHF", "EUR", "GBP", "JPY", "USD"})
-TIPOS_FECHAMENTO_PTAX = frozenset({"fechamento", "fechamento ptax"})
+CASAS_VENDA = Decimal("0.00000001")
+FONTE = "PTAX"
 
 ERRO_MOEDA_INVALIDA = "moeda_invalida"
-ERRO_COTACAO_INDISPONIVEL = "cotacao_indisponivel"
+ERRO_DATA_INVALIDA = "data_invalida"
+ERRO_SEM_COTACAO = "sem_cotacao"
 ERRO_BANCO_CENTRAL_INDISPONIVEL = "banco_central_indisponivel"
 
 
 class CotacaoInvalida(Exception):
-    pass
+    """Pedido inválido (422); `codigo` vai no corpo do erro."""
+
+    def __init__(self, codigo: str):
+        super().__init__(codigo)
+        self.codigo = codigo
 
 
-class CotacaoIndisponivel(Exception):
+class SemCotacao(Exception):
     pass
 
 
@@ -53,8 +70,14 @@ class BancoCentralIndisponivel(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _Achada:
+    data: date
+    venda: Decimal
+
+
 _lock = threading.Lock()
-_cache: dict[str, tuple[datetime, CotacaoResponse]] = {}
+_hoje_sem_boletim: dict[date, datetime] = {}
 
 
 def _agora() -> datetime:
@@ -66,172 +89,242 @@ def _monotonico() -> float:
 
 
 def _hoje() -> date:
-    # Dia útil da PTAX é o dia do calendário de Brasília, não o dia UTC.
+    # O boletim é do dia de Brasília, não do dia UTC.
     return _agora().astimezone(FUSO_BANCO_CENTRAL).date()
 
 
 def limpar_cache() -> None:
     with _lock:
-        _cache.clear()
+        _hoje_sem_boletim.clear()
 
 
-def _ler_cache(moeda: str) -> tuple[datetime, CotacaoResponse] | None:
+def _lembrar_recente_sem_boletim(dia: date) -> None:
     with _lock:
-        return _cache.get(moeda)
+        _hoje_sem_boletim[dia] = _agora()
 
 
-def _guardar_cache(resposta: CotacaoResponse, agora: datetime) -> None:
+def _recente_ainda_sem_boletim(dia: date) -> bool:
     with _lock:
-        _cache[resposta.moeda] = (agora, resposta)
+        visto = _hoje_sem_boletim.get(dia)
+    if visto is None:
+        return False
+    return timedelta(0) <= _agora() - visto < HOJE_SEM_BOLETIM_VALIDADE
 
 
 def validar_moeda_cotacao(moeda: str) -> str:
     try:
         codigo = validar_moeda(moeda)
     except ValueError as exc:
-        raise CotacaoInvalida() from exc
+        raise CotacaoInvalida(ERRO_MOEDA_INVALIDA) from exc
     if codigo is None or codigo == MOEDA_PADRAO:
-        raise CotacaoInvalida()
+        raise CotacaoInvalida(ERRO_MOEDA_INVALIDA)
     return codigo
 
 
-def _url_cotacao(moeda: str, dia: date) -> str:
-    data = dia.strftime("%m-%d-%Y")
-    return (
-        f"{URL_COTACAO_MOEDA_DIA}(moeda=@moeda,dataCotacao=@dataCotacao)"
-        f"?@moeda='{moeda}'&@dataCotacao='{data}'&$top=100&$format=json"
-    )
+def validar_data(data: date | None, hoje: date) -> date:
+    if data is None:
+        return hoje
+    if data > hoje or data < hoje - ANTIGUIDADE_MAXIMA:
+        raise CotacaoInvalida(ERRO_DATA_INVALIDA)
+    return data
 
 
-def _extrair_ptax_de_venda(boletins) -> Decimal | None:
-    """Fechamento PTAX de uma lista de boletins, ou o último valor sem tipo.
+# ------------------------------------------------------------ Banco Central
 
-    O Olinda devolve os boletins do dia em ordem (abertura, intermediários
-    e fechamento). Quando `tipoBoletim` existe, a PTAX é o "Fechamento";
-    o recurso do dia também usa o rótulo "Fechamento PTAX". "Fechamento
-    Interbancário" não serve. Uma resposta sem esse campo (o formato mínimo
-    usado em testes) vale pelo último boletim com `cotacaoVenda` válida.
+
+def _decimal_brasileiro(texto: str) -> Decimal:
+    valor = Decimal(texto.strip().replace(",", "."))
+    if not valor.is_finite():
+        raise InvalidOperation(texto)
+    return valor
+
+
+def ler_fechamento(conteudo: bytes, dia: date) -> dict[str, Decimal]:
+    """Sigla → venda de um arquivo de fechamento; ValueError se não for um.
+
+    Linha em branco é ignorada; qualquer outra coisa fora do formato (outra
+    data, colunas a menos, número inválido, venda <= 0) recusa o arquivo
+    inteiro — melhor 503 do que gravar uma taxa errada.
     """
-    validos = []
-    for boletim in boletins:
-        if not isinstance(boletim, dict):
-            continue
-        try:
-            cotacao = arredondar_cotacao(boletim.get("cotacaoVenda"))
-        except ValueError:
-            continue
-        if cotacao <= 0:
-            continue
-        validos.append((boletim, cotacao))
-
-    if not validos:
-        return None
-
-    tipados = [
-        (boletim, cotacao)
-        for boletim, cotacao in validos
-        if boletim.get("tipoBoletim") is not None
-    ]
-    if tipados:
-        for boletim, cotacao in reversed(tipados):
-            tipo = str(boletim.get("tipoBoletim", "")).strip().lower()
-            if tipo in TIPOS_FECHAMENTO_PTAX:
-                return cotacao
-        return None
-
-    return validos[-1][1]
-
-
-def _consultar_dia(
-    moeda: str, dia: date, timeout: float = TIMEOUT_SEGUNDOS
-) -> CotacaoResponse | None:
-    resposta_http = httpx.get(
-        _url_cotacao(moeda, dia),
-        timeout=timeout,
-        follow_redirects=False,
-    )
-    if resposta_http.status_code != 200:
-        raise BancoCentralIndisponivel()
-
     try:
-        corpo = resposta_http.json()
-    except ValueError as exc:
-        raise BancoCentralIndisponivel() from exc
-    boletins = corpo.get("value") if isinstance(corpo, dict) else None
-    if not isinstance(boletins, list):
-        raise BancoCentralIndisponivel()
+        texto = conteudo.decode("latin-1")
+    except UnicodeDecodeError as exc:  # pragma: no cover - latin-1 aceita tudo
+        raise ValueError("arquivo ilegível") from exc
+    data_esperada = dia.strftime("%d/%m/%Y")
+    vendas: dict[str, Decimal] = {}
+    for linha in texto.splitlines():
+        if not linha.strip():
+            continue
+        colunas = [coluna.strip() for coluna in linha.split(";")]
+        if len(colunas) != 8:
+            raise ValueError("linha sem 8 colunas")
+        data, _codigo, _tipo, sigla, _compra, venda_texto, _pc, _pv = colunas
+        if data != data_esperada:
+            raise ValueError("linha de outra data")
+        if len(sigla) != 3 or not sigla.isalpha() or not sigla.isupper():
+            raise ValueError("sigla inválida")
+        try:
+            venda = _decimal_brasileiro(venda_texto)
+        except InvalidOperation as exc:
+            raise ValueError("venda inválida") from exc
+        if venda <= 0:
+            raise ValueError("venda não positiva")
+        vendas.setdefault(sigla, venda.quantize(CASAS_VENDA, rounding=ROUND_HALF_UP))
+    if not vendas:
+        raise ValueError("arquivo vazio")
+    return vendas
 
-    cotacao = _extrair_ptax_de_venda(boletins)
-    if cotacao is None:
+
+def baixar_fechamento(
+    dia: date, timeout: float = TIMEOUT_SEGUNDOS
+) -> dict[str, Decimal] | None:
+    """Arquivo de fechamento do dia; None se o Banco Central não tem (404)."""
+    try:
+        resposta = httpx.get(
+            URL_FECHAMENTO.format(dia),
+            timeout=timeout,
+            follow_redirects=False,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("Banco Central sem resposta: %s", type(exc).__name__)
+        raise BancoCentralIndisponivel() from exc
+    if resposta.status_code == 404:
         return None
-    return CotacaoResponse(
-        moeda=moeda,
-        cotacao=cotacao,
-        data=dia,
-        fonte="PTAX",
+    if resposta.status_code != 200:
+        logger.warning("Banco Central respondeu HTTP %s", resposta.status_code)
+        raise BancoCentralIndisponivel()
+    try:
+        return ler_fechamento(resposta.content, dia)
+    except ValueError as exc:
+        logger.warning("Arquivo de fechamento fora do formato: %s", exc)
+        raise BancoCentralIndisponivel() from exc
+
+
+# ------------------------------------------------------------ banco
+
+
+def _linhas_do_dia(db: Session, dia: date, moeda: str) -> dict[str, Decimal | None]:
+    linhas = db.execute(
+        select(CotacaoDia.moeda, CotacaoDia.venda).where(
+            CotacaoDia.data == dia,
+            CotacaoDia.moeda.in_((moeda, MARCA_SEM_BOLETIM)),
+        )
+    ).all()
+    return {sigla: venda for sigla, venda in linhas}
+
+
+def _dia_gravado(db: Session, dia: date) -> bool:
+    return (
+        db.execute(
+            select(CotacaoDia.id).where(CotacaoDia.data == dia).limit(1)
+        ).first()
+        is not None
     )
 
 
-def _buscar_na_fonte(moeda: str) -> CotacaoResponse | None:
-    hoje = _hoje()
+def _gravar(db: Session, linhas: list[CotacaoDia]) -> None:
+    """Grava um grupo de linhas; se outro pedido já gravou, fica com o dele."""
+    try:
+        with db.begin_nested():
+            db.add_all(linhas)
+            db.flush()
+    except IntegrityError:
+        # O mesmo arquivo (ou a mesma marca) chegou antes por outro pedido.
+        pass
+    db.commit()
+
+
+def _encerrar_transacao(db: Session) -> None:
+    # A busca no Banco Central leva até 5 s e não pode segurar transação
+    # (nem travas) aberta no MySQL enquanto espera.
+    if db.in_transaction():
+        db.commit()
+
+
+def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
+    marcas_pendentes: list[date] = []
     inicio = _monotonico()
-    # Inclui o dia inicial e o dia exatamente 7 dias antes, sem ultrapassar
-    # o teto total: sem ele, várias respostas lentas de 5 s em fila prendiam
-    # uma thread da API quando o Banco Central estava lento.
+
+    def gravar_marcas():
+        # Uma por vez: a marca que outro pedido já gravou não leva as outras.
+        for dia_sem_boletim in marcas_pendentes:
+            _gravar(
+                db,
+                [CotacaoDia(data=dia_sem_boletim, moeda=MARCA_SEM_BOLETIM, venda=None)],
+            )
+        marcas_pendentes.clear()
+
     for passo in range(RECUO_MAXIMO_DIAS + 1):
-        dia = hoje - timedelta(days=passo)
-        # PTAX só sai em dia útil. Feriado e dia ainda sem fechamento
-        # voltam com `value` vazio e fazem a busca recuar dentro da janela.
+        dia = pedida - timedelta(days=passo)
         if dia.weekday() >= 5:
             continue
+
+        gravadas = _linhas_do_dia(db, dia, moeda)
+        if moeda in gravadas:
+            gravar_marcas()
+            return _Achada(dia, gravadas[moeda])
+        if MARCA_SEM_BOLETIM in gravadas:
+            continue
+        if _dia_gravado(db, dia):
+            # O arquivo do dia já está aqui e não tem a moeda.
+            gravar_marcas()
+            raise SemCotacao()
+        recente = dia >= hoje - timedelta(days=DIAS_SEM_MARCA)
+        if recente and _recente_ainda_sem_boletim(dia):
+            continue
+
         restante = TIMEOUT_TOTAL_SEGUNDOS - (_monotonico() - inicio)
         if restante <= 0:
             raise BancoCentralIndisponivel()
-        achada = _consultar_dia(
-            moeda, dia, timeout=min(TIMEOUT_SEGUNDOS, restante)
+        _encerrar_transacao(db)
+        vendas = baixar_fechamento(
+            dia, timeout=min(TIMEOUT_SEGUNDOS, restante)
         )
-        if achada is not None:
-            return achada
-    return None
+        if vendas is None:
+            if recente:
+                _lembrar_recente_sem_boletim(dia)
+            else:
+                marcas_pendentes.append(dia)
+            continue
+
+        gravar_marcas()
+        _gravar(
+            db,
+            [
+                CotacaoDia(data=dia, moeda=sigla, venda=venda)
+                for sigla, venda in vendas.items()
+            ],
+        )
+        if moeda not in vendas:
+            raise SemCotacao()
+        return _Achada(dia, vendas[moeda])
+
+    gravar_marcas()
+    raise SemCotacao()
 
 
-def _cache_fresco(
-    entrada: tuple[datetime, CotacaoResponse], agora: datetime
-) -> bool:
-    obtida_em, _ = entrada
-    idade = agora - obtida_em
-    return timedelta(0) <= idade < CACHE_VALIDADE
+def buscar_cotacao(
+    db: Session, moeda: str, data: date | None = None
+) -> CotacaoResponse:
+    """Venda do fechamento PTAX do último dia útil com boletim até `data`.
 
-
-def buscar_cotacao(moeda: str) -> CotacaoResponse:
-    """PTAX de venda mais recente da moeda, com cache de 1 hora.
-
-    Moeda aceita pelo app mas sem PTAX (`ARS`, `CNY`, etc.) é 404 na rota;
-    falha de rede/HTTP do Banco Central é 503 quando não há nada guardado.
+    Erros: `CotacaoInvalida` (422), `SemCotacao` (404) e
+    `BancoCentralIndisponivel` (503, sem gravar nada).
     """
     codigo = validar_moeda_cotacao(moeda)
-    if codigo not in MOEDAS_COM_PTAX:
-        raise CotacaoIndisponivel()
+    hoje = _hoje()
+    pedida = validar_data(data, hoje)
 
-    agora = _agora()
-    entrada = _ler_cache(codigo)
-    if entrada is not None and _cache_fresco(entrada, agora):
-        return entrada[1]
-
-    try:
-        resposta = _buscar_na_fonte(codigo)
-    except (BancoCentralIndisponivel, httpx.HTTPError) as exc:
-        if entrada is not None:
-            logger.warning(
-                "Banco Central sem resposta; usando PTAX guardada",
-                extra={"moeda": codigo},
-            )
-            return entrada[1]
-        logger.warning("Banco Central sem resposta para PTAX", extra={"moeda": codigo})
-        raise BancoCentralIndisponivel() from exc
-
-    if resposta is None:
-        raise CotacaoIndisponivel()
-
-    _guardar_cache(resposta, _agora())
-    return resposta
+    achada = _buscar(db, codigo, pedida, hoje)
+    cotacao = arredondar_cotacao(achada.venda)
+    if cotacao <= 0:
+        # Venda menor que 0,0000005 sumiria nas 6 casas.
+        raise SemCotacao()
+    return CotacaoResponse(
+        moeda=codigo,
+        cotacao=cotacao,
+        data_cotacao=achada.data,
+        data_pedida=pedida,
+        data=achada.data,
+        fonte=FONTE,
+    )

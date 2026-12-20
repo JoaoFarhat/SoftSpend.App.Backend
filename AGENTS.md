@@ -109,6 +109,11 @@ Cadeia de migrations:
     responde 500 com `Table 'softspend.pluggy_eventos' doesn't exist` (o
     Pluggy reenvia) e o worker só loga o erro. Só importa com
     `OPEN_FINANCE_ENABLED=true`. O downgrade apaga a tabela.
+17. `e5b9d3a7c1f4` — tabela `cotacoes_dia` (fechamento PTAX por dia: `data`,
+    `moeda`, `venda` `Numeric(18, 8)` anulável, `criado_em`; único
+    `uix_cotacao_dia_data_moeda`). Sem ela, `GET /cotacao/{moeda}` falha
+    com `Table 'softspend.cotacoes_dia' doesn't exist`. O downgrade só
+    apaga a tabela (é cache).
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -125,19 +130,33 @@ Cadeia de migrations:
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
 
-## Cotação PTAX do dia (servidor)
+## Cotação do dia (servidor)
 
-Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
-`30/minute`, mas fica fora da assinatura. `"BRL"` ou moeda fora de
-`MOEDAS_ACEITAS`: 422; moeda aceita sem PTAX: 404
-`cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
-Olinda (`https://olinda.bcb.gov.br`), com timeout de no máximo 5 s por
-consulta, teto de 15 s para a busca inteira e sem seguir redirecionamento,
-escolhe o fechamento PTAX de venda do último dia útil (recuando até 7
-dias) e guarda a resposta por 1 h em memória; se o
-Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
-`data` original. Sem migration e sem variável de ambiente. Testes em
-`tests/test_cotacao.py`, com `httpx` falso.
+Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
+
+- `GET /cotacao/{moeda}?data=AAAA-MM-DD` exige login (401) e tem
+  `30/minute`, mas fica fora da assinatura. Devolve `moeda`, `cotacao`
+  (texto, 6 casas), `data_cotacao` (dia do boletim), `data_pedida`, `data`
+  (= `data_cotacao`, nome antigo) e `fonte` `"PTAX"`.
+- 422 `moeda_invalida` (`BRL` ou fora de `MOEDAS_ACEITAS`) e
+  `data_invalida` (futura ou mais de 5 anos atrás); 404 `sem_cotacao`
+  (moeda fora do arquivo do dia, ou nada em 7 dias); 503
+  `banco_central_indisponivel`.
+- Fonte única: `https://www4.bcb.gov.br/Download/fechamento/AAAAMMDD.csv`
+  (sem cabeçalho, `;`, 8 colunas, vírgula decimal; coluna 6 = venda; HTTP
+  404 = dia sem boletim). Linha fora do formato recusa o arquivo (503).
+- `services/cotacao_service.py`: começa na data pedida (padrão hoje em
+  Brasília), pula sábado/domingo e recua até 7 dias. Lê `cotacoes_dia`
+  primeiro; só baixa o que falta, **depois de encerrar a transação**
+  (commit), com `httpx`, até 5 s por consulta, teto de 15 s para a busca
+  inteira e sem redirecionamento. Grava o arquivo inteiro num savepoint
+  (`IntegrityError` no único = outro pedido gravou antes; segue). Dia útil
+  sem arquivo de 3+ dias atrás vira linha `moeda = '---'`; hoje e os 2
+  dias antes nunca são marcados (só 10 min em memória, contra 404
+  passageiro ou boletim atrasado). Falha da fonte: nada desta consulta é
+  gravado.
+- Testes em `tests/test_cotacao_do_dia.py`, com Banco Central falso e a
+  amostra real `tests/fechamento_20261217.csv`.
 
 ## Data do dia (servidor)
 
