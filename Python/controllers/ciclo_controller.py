@@ -76,7 +76,7 @@ def _disposicao(nome: str) -> str:
     return f"attachment; filename*=UTF-8''{quote(nome)}"
 
 
-def _responder_pacote(ciclo) -> FileResponse:
+def _responder_pacote(ciclo, request: Request) -> FileResponse:
     try:
         caminho = export_service.gerar_zip(ciclo)
     except export_service.ArmazenamentoIndisponivel:
@@ -86,6 +86,9 @@ def _responder_pacote(ciclo) -> FileResponse:
     except export_service.PacoteOcupado:
         raise HTTPException(status_code=503, detail=ERRO_TENTE_DE_NOVO)
 
+    # Se algo falhar depois da montagem e antes do envio, o middleware externo
+    # apaga este caminho; num envio normal, o `finally` da resposta apaga antes.
+    setattr(request.state, export_service.CHAVE_PACOTE_TEMPORARIO, caminho)
     try:
         return _PacoteTemporarioResponse(
             caminho,
@@ -129,7 +132,7 @@ def exportar_ciclo(
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
 
     if formato == "zip":
-        return _responder_pacote(ciclo)
+        return _responder_pacote(ciclo, request)
 
     if formato == "csv":
         conteudo = export_service.gerar_csv(ciclo)

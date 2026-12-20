@@ -196,8 +196,10 @@ login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
   300 MB + 100 MB livres, senão `503 tente_de_novo`. Sem bucket: 503.
   `5/hour` por usuário só para `formato=zip` (`exempt_when`).
 - O ZIP é apagado no `finally` do envio (`_PacoteTemporarioResponse`), em
-  erro e na subida da API (`lifespan` → `limpar_temporarios`); nunca vai
-  para o bucket. Log só com contagens, tamanho e tempo.
+  erro e na subida da API (`lifespan` → `limpar_temporarios`); se o erro
+  acontece depois da montagem mas antes do envio, o
+  `PacoteTemporarioMiddleware` externo apaga o caminho de `request.state`.
+  Nunca vai para o bucket. Log só com contagens, tamanho e tempo.
 - Testes em `tests/test_export_zip.py` (S3 falso). A comparação de bytes do
   PDF/CSV usa a cópia congelada `tests/dados/export_service_antes.py`.
 
