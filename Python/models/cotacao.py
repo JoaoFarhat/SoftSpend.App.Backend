@@ -5,8 +5,8 @@ baixado vira uma linha por moeda: `data` é a data do boletim e `venda` a
 taxa de venda em reais por 1 unidade, como veio no arquivo (8 casas). Um
 dia útil que já passou e não teve boletim (feriado) fica registrado com uma
 linha só, `moeda = MARCA_SEM_BOLETIM` e `venda` nula, para não ir de novo ao
-Banco Central. O dia de hoje nunca ganha essa marca: o boletim ainda pode
-sair.
+Banco Central por 3 dias. Hoje e os 2 dias antes nunca ganham essa marca:
+o boletim ainda pode sair, ou o 404 pode ser passageiro.
 
 O único `(data, moeda)` faz dois pedidos simultâneos gravarem uma linha só
 (o segundo esbarra no índice e fica com a do primeiro).
