@@ -50,12 +50,16 @@ minuto** e **não** exige assinatura.
    `"Intermediário"`, `"Fechamento Interbancário"` ou `"Fechamento"`; só
    `"Fechamento"` é a PTAX. Como o recurso `CotacaoMoedaDia` também devolve
    esse boletim como `"Fechamento PTAX"` em respostas atuais, o servidor
-   aceita os dois rótulos. `"Fechamento Interbancário"` nunca é usado. O
-   campo lido é `cotacaoVenda`.
-5. A resposta fica 1 hora em memória por moeda. Dentro dessa hora a rota
-   nem chama o Olinda. Depois dela a rota tenta renovar; se o Banco Central
-   falhar, a última guardada ainda serve de fallback. Reiniciar o processo
-   zera o cache.
+   aceita os dois rótulos. `"Fechamento Interbancário"` nunca é usado, e
+   boletim sem `tipoBoletim` também não é usado. O campo lido é
+   `cotacaoVenda`.
+5. A resposta fica 1 hora em memória por moeda — inclusive o resultado
+   negativo de uma busca completa que não achou PTAX na janela. Dentro dessa
+   hora a rota nem chama o Olinda. Depois dela a rota tenta renovar; se o
+   Banco Central falhar, a última cotação guardada ainda serve de fallback.
+   O negativo vencido não esconde a falha, porque não é uma cotação usável.
+   Pedidos simultâneos da mesma moeda passam um de cada vez pela renovação e
+   relêem o cache antes de tentar a fonte. Reiniciar o processo zera o cache.
 
 ## Quais moedas têm PTAX
 

@@ -132,11 +132,13 @@ Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
 `cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
 Olinda (`https://olinda.bcb.gov.br`), com timeout de no máximo 5 s por
 consulta, teto de 15 s para a busca inteira e sem seguir redirecionamento,
-escolhe o fechamento PTAX de venda do último dia útil (recuando até 7
-dias) e guarda a resposta por 1 h em memória; se o
-Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
-`data` original. Sem migration e sem variável de ambiente. Testes em
-`tests/test_cotacao.py`, com `httpx` falso.
+escolhe só o boletim tipado como fechamento PTAX de venda do último dia
+útil (recuando até 7 dias) e guarda a resposta por 1 h em memória —
+inclusive o negativo de uma busca completa sem PTAX. Se o Banco Central
+falhar e houver cotação guardada, mesmo vencida, ela volta com a `data`
+original. Pedidos simultâneos da mesma moeda passam um de cada vez pela
+renovação e relêem o cache antes de tentar a fonte. Sem migration e sem
+variável de ambiente. Testes em `tests/test_cotacao.py`, com `httpx` falso.
 
 ## Data do dia (servidor)
 
@@ -199,8 +201,10 @@ login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
   300 MB + 100 MB livres, senão `503 tente_de_novo`. Sem bucket: 503.
   `5/hour` por usuário só para `formato=zip` (`exempt_when`).
 - O ZIP é apagado no `finally` do envio (`_PacoteTemporarioResponse`), em
-  erro e na subida da API (`lifespan` → `limpar_temporarios`); nunca vai
-  para o bucket. Log só com contagens, tamanho e tempo.
+  erro e na subida da API (`lifespan` → `limpar_temporarios`); se o erro
+  acontece depois da montagem mas antes do envio, o
+  `PacoteTemporarioMiddleware` externo apaga o caminho de `request.state`.
+  Nunca vai para o bucket. Log só com contagens, tamanho e tempo.
 - Testes em `tests/test_export_zip.py` (S3 falso). A comparação de bytes do
   PDF/CSV usa a cópia congelada `tests/dados/export_service_antes.py`.
 
@@ -478,7 +482,9 @@ assinatura é da conta e vale nas duas lojas, na **mesma linha** de
   (`subscriptionsv2.get`, `acknowledge`, token OIDC do Pub/Sub), por `urllib`
   (o `httpx` loga a URL com o token). Fábricas trocadas nos testes:
   `obter_cliente_google()` e `_claims_do_token(token)`. Nunca loga o
-  `purchase_token` inteiro (`token_curto`) nem as credenciais.
+  `purchase_token` inteiro (`token_curto`) nem as credenciais. As chaves
+  públicas do OIDC valem 1 h em memória; a cópia vencida é reserva por no
+  máximo 24 h numa queda do Google.
 - `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
   produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
   409 token de outra conta, 503 sem configuração ou Google fora.

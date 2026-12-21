@@ -1,15 +1,18 @@
 """Cotação PTAX de venda do Banco Central (`docs/cotacao.md`).
 
 Busca só no host oficial do Olinda, sem seguir redirecionamento e com no
-máximo 5 segundos por chamada. A última cotação lida fica 1 hora em
-memória por moeda: dentro da validade ela nem vai à rede; vencida, ela
-ainda é o fallback se o Banco Central não responder. A busca inteira tem
-teto de 15 segundos para não prender uma thread da API.
+máximo 5 segundos por chamada. A última cotação lida — e também uma busca
+completa sem PTAX na janela — fica 1 hora em memória por moeda: dentro da
+validade ela nem vai à rede; vencida, a cotação ainda é o fallback se o
+Banco Central não responder. Uma trava por moeda impede que pedidos
+simultâneos renovem o mesmo cache em paralelo. A busca inteira tem teto de
+15 segundos para não prender uma thread da API.
 """
 
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -53,8 +56,16 @@ class BancoCentralIndisponivel(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _EntradaCache:
+    obtida_em: datetime
+    # `None` é uma busca completa que não achou PTAX nos últimos 8 dias.
+    resposta: CotacaoResponse | None
+
+
 _lock = threading.Lock()
-_cache: dict[str, tuple[datetime, CotacaoResponse]] = {}
+_cache: dict[str, _EntradaCache] = {}
+_travas_busca = {moeda: threading.Lock() for moeda in MOEDAS_COM_PTAX}
 
 
 def _agora() -> datetime:
@@ -75,14 +86,26 @@ def limpar_cache() -> None:
         _cache.clear()
 
 
-def _ler_cache(moeda: str) -> tuple[datetime, CotacaoResponse] | None:
+def _ler_cache(moeda: str) -> _EntradaCache | None:
     with _lock:
         return _cache.get(moeda)
 
 
-def _guardar_cache(resposta: CotacaoResponse, agora: datetime) -> None:
+def _guardar_cache(
+    moeda: str, resposta: CotacaoResponse | None, agora: datetime
+) -> None:
     with _lock:
-        _cache[resposta.moeda] = (agora, resposta)
+        _cache[moeda] = _EntradaCache(agora, resposta)
+
+
+def _trava_da_moeda(moeda: str) -> threading.Lock:
+    return _travas_busca[moeda]
+
+
+def _resposta_do_cache(entrada: _EntradaCache) -> CotacaoResponse:
+    if entrada.resposta is None:
+        raise CotacaoIndisponivel()
+    return entrada.resposta
 
 
 def validar_moeda_cotacao(moeda: str) -> str:
@@ -104,13 +127,13 @@ def _url_cotacao(moeda: str, dia: date) -> str:
 
 
 def _extrair_ptax_de_venda(boletins) -> Decimal | None:
-    """Fechamento PTAX de uma lista de boletins, ou o último valor sem tipo.
+    """Fechamento PTAX de uma lista de boletins.
 
     O Olinda devolve os boletins do dia em ordem (abertura, intermediários
-    e fechamento). Quando `tipoBoletim` existe, a PTAX é o "Fechamento";
-    o recurso do dia também usa o rótulo "Fechamento PTAX". "Fechamento
-    Interbancário" não serve. Uma resposta sem esse campo (o formato mínimo
-    usado em testes) vale pelo último boletim com `cotacaoVenda` válida.
+    e fechamento). A PTAX é o boletim "Fechamento"; o recurso do dia também
+    usa o rótulo "Fechamento PTAX". "Fechamento Interbancário" não serve.
+    Boletim sem `tipoBoletim` também não serve: aceitar o último valor poderia
+    transformar um intermediário em PTAX.
     """
     validos = []
     for boletim in boletins:
@@ -124,22 +147,11 @@ def _extrair_ptax_de_venda(boletins) -> Decimal | None:
             continue
         validos.append((boletim, cotacao))
 
-    if not validos:
-        return None
-
-    tipados = [
-        (boletim, cotacao)
-        for boletim, cotacao in validos
-        if boletim.get("tipoBoletim") is not None
-    ]
-    if tipados:
-        for boletim, cotacao in reversed(tipados):
-            tipo = str(boletim.get("tipoBoletim", "")).strip().lower()
-            if tipo in TIPOS_FECHAMENTO_PTAX:
-                return cotacao
-        return None
-
-    return validos[-1][1]
+    for boletim, cotacao in reversed(validos):
+        tipo = boletim.get("tipoBoletim")
+        if tipo is not None and str(tipo).strip().lower() in TIPOS_FECHAMENTO_PTAX:
+            return cotacao
+    return None
 
 
 def _consultar_dia(
@@ -195,11 +207,8 @@ def _buscar_na_fonte(moeda: str) -> CotacaoResponse | None:
     return None
 
 
-def _cache_fresco(
-    entrada: tuple[datetime, CotacaoResponse], agora: datetime
-) -> bool:
-    obtida_em, _ = entrada
-    idade = agora - obtida_em
+def _cache_fresco(entrada: _EntradaCache, agora: datetime) -> bool:
+    idade = agora - entrada.obtida_em
     return timedelta(0) <= idade < CACHE_VALIDADE
 
 
@@ -207,7 +216,9 @@ def buscar_cotacao(moeda: str) -> CotacaoResponse:
     """PTAX de venda mais recente da moeda, com cache de 1 hora.
 
     Moeda aceita pelo app mas sem PTAX (`ARS`, `CNY`, etc.) é 404 na rota;
-    falha de rede/HTTP do Banco Central é 503 quando não há nada guardado.
+    falha de rede/HTTP do Banco Central é 503 quando não há cotação guardada.
+    A trava por moeda faz os pedidos simultâneos esperarem a primeira busca e
+    relerem o cache, em vez de irem todos ao Banco Central juntos.
     """
     codigo = validar_moeda_cotacao(moeda)
     if codigo not in MOEDAS_COM_PTAX:
@@ -216,22 +227,27 @@ def buscar_cotacao(moeda: str) -> CotacaoResponse:
     agora = _agora()
     entrada = _ler_cache(codigo)
     if entrada is not None and _cache_fresco(entrada, agora):
-        return entrada[1]
+        return _resposta_do_cache(entrada)
 
-    try:
-        resposta = _buscar_na_fonte(codigo)
-    except (BancoCentralIndisponivel, httpx.HTTPError) as exc:
-        if entrada is not None:
-            logger.warning(
-                "Banco Central sem resposta; usando PTAX guardada",
-                extra={"moeda": codigo},
-            )
-            return entrada[1]
-        logger.warning("Banco Central sem resposta para PTAX", extra={"moeda": codigo})
-        raise BancoCentralIndisponivel() from exc
+    with _trava_da_moeda(codigo):
+        agora = _agora()
+        entrada = _ler_cache(codigo)
+        if entrada is not None and _cache_fresco(entrada, agora):
+            return _resposta_do_cache(entrada)
 
-    if resposta is None:
-        raise CotacaoIndisponivel()
+        try:
+            resposta = _buscar_na_fonte(codigo)
+        except (BancoCentralIndisponivel, httpx.HTTPError) as exc:
+            if entrada is not None and entrada.resposta is not None:
+                logger.warning(
+                    "Banco Central sem resposta; usando PTAX guardada",
+                    extra={"moeda": codigo},
+                )
+                return entrada.resposta
+            logger.warning("Banco Central sem resposta para PTAX", extra={"moeda": codigo})
+            raise BancoCentralIndisponivel() from exc
 
-    _guardar_cache(resposta, _agora())
-    return resposta
+        _guardar_cache(codigo, resposta, _agora())
+        if resposta is None:
+            raise CotacaoIndisponivel()
+        return resposta

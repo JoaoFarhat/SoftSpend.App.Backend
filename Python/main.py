@@ -27,6 +27,7 @@ from middlewares import (
     RequestIDMiddleware,
     LoggingMiddleware,
     EnforceHTTPSMiddleware,
+    PacoteTemporarioMiddleware,
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
@@ -76,6 +77,9 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=[HEADER_PROXIMO_ANTES_DE],
 )
+# Último registrado é o primeiro por onde a requisição passa: a limpeza fica
+# por fora de todos os middlewares e roda mesmo quando um deles falha.
+app.add_middleware(PacoteTemporarioMiddleware)
 
 app.include_router(ciclo_router)
 app.include_router(dia_router)

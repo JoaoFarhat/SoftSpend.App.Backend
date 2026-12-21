@@ -558,6 +558,10 @@ ZIP_PASTA = os.getenv("EXPORT_ZIP_PASTA") or os.path.join(
     tempfile.gettempdir(), "softspend-pacotes"
 )
 
+# Chave em `request.state` com o caminho do pacote já montado. O middleware
+# de limpeza usa essa rede de segurança se a resposta nem chegar a começar.
+CHAVE_PACOTE_TEMPORARIO = "pacote_temporario"
+
 TITULO_MAX_LETRAS = 60
 _EXTENSOES_NOTA = {"jpg", "jpeg", "png", "pdf", "heic", "webp"}
 

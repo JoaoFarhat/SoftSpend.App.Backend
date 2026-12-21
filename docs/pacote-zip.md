@@ -95,6 +95,10 @@ conferência de espaço livre do passo 2.
   outra cópia no disco dele).
 - O ZIP é apagado no `finally` do envio — também quando o cliente desconecta
   no meio (o `background` do Starlette não roda nesse caso).
+- Se a montagem termina mas um erro antes do envio impede a resposta de
+  começar (por exemplo na finalização de uma dependência), o
+  `PacoteTemporarioMiddleware`, por fora dos demais middlewares, apaga o
+  caminho registrado em `request.state`.
 - Qualquer erro durante a montagem apaga o ZIP e solta a vaga.
 - Na subida da API (`lifespan` do `main.py`), `limpar_temporarios` apaga o que
   sobrou na pasta (queda no meio do envio). Com um processo só do uvicorn,

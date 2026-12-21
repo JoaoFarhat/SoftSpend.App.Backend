@@ -642,6 +642,25 @@ def test_temporario_some_depois_de_erro_no_meio(ambiente, monkeypatch):
     export_service._vaga_pacote.release()
 
 
+def test_temporario_some_se_a_dependencia_falhar_depois_da_montagem(ambiente):
+    """Erro depois de montar o ZIP, mas antes do envio: a limpeza final apaga."""
+    from database import get_db
+
+    ciclo_id = ambiente.viagem([(date(2026, 12, 8), [("Café", None)])])
+    session = ambiente.session
+
+    def db_com_falha_no_fim():
+        yield session
+        raise RuntimeError("falha ao fechar a transação")
+
+    ambiente.app.dependency_overrides[get_db] = db_com_falha_no_fim
+
+    resposta = _pedir_zip(ambiente.como(USER_A, raise_server_exceptions=False), ciclo_id)
+
+    assert resposta.status_code == 500
+    assert ambiente.sobras() == []
+
+
 def test_temporario_some_se_o_envio_cair(ambiente, monkeypatch):
     """Cliente que desconecta no meio: o `finally` da resposta apaga o ZIP."""
     import asyncio
