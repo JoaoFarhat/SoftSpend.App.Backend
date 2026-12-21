@@ -103,6 +103,11 @@ Cadeia de migrations:
     `google_notificacoes` (`message_id` único). Sem ela, qualquer rota
     autenticada que olhe a assinatura falha com `Unknown column
     'assinaturas.loja'`. O downgrade apaga só os dados do Google.
+16. `e6a8c1d4b7f0` — teto diário de IA persistente: tabela `uso_ia` com uma
+    linha por (`usuario_id`, `tipo`, `dia` UTC), chave primária composta e
+    FK para `users` com `ON DELETE CASCADE`. Sem ela, `POST /gastos/extrair`
+    e `POST /api/faturas/ler` com PDF falham no primeiro uso da IA. O
+    downgrade derruba a tabela.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -113,8 +118,11 @@ Cadeia de migrations:
 - `GastoRequest`: `moeda_original`, `valor_original` e `cotacao` juntos ou
   nenhum; `moeda_original` nunca "BRL"; `valor` tem de bater com
   `valor_original × cotacao` (2 casas, `ROUND_HALF_UP`, tolerância R$ 0,01).
-  Senão 422. No `PUT`, nenhuma das três chaves mantém o gravado (o app antigo
-  não as manda); qualquer uma presente regrava as três (`null` limpa).
+  Senão 422. No `PUT`, qualquer uma das três chaves presente regrava as três
+  (`null` limpa). Sem nenhuma (o app antigo não as manda), o gravado fica só
+  se o `valor` novo ainda bater com `valor_original × cotacao` pela mesma
+  regra; se não bater, o servidor limpa os três — o gasto passa a ser em
+  reais — e loga só o id do gasto.
 - `valor` segue em reais e é o único que soma em saldo, `gasto_total`,
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
@@ -125,12 +133,15 @@ Spec: `docs/cotacao.md`. `GET /cotacao/{moeda}` exige login e tem
 `30/minute`, mas fica fora da assinatura. `"BRL"` ou moeda fora de
 `MOEDAS_ACEITAS`: 422; moeda aceita sem PTAX: 404
 `cotacao_indisponivel`. `services/cotacao_service.py` consulta só o
-Olinda (`https://olinda.bcb.gov.br`), com timeout de 5 s e sem seguir
-redirecionamento, escolhe o fechamento PTAX de venda do último dia útil
-(recuando até 7 dias) e guarda a resposta por 1 h em memória; se o
-Banco Central falhar e houver guardada, mesmo vencida, ela volta com a
-`data` original. Sem migration e sem variável de ambiente. Testes em
-`tests/test_cotacao.py`, com `httpx` falso.
+Olinda (`https://olinda.bcb.gov.br`), com timeout de no máximo 5 s por
+consulta, teto de 15 s para a busca inteira e sem seguir redirecionamento,
+escolhe só o boletim tipado como fechamento PTAX de venda do último dia
+útil (recuando até 7 dias) e guarda a resposta por 1 h em memória —
+inclusive o negativo de uma busca completa sem PTAX. Se o Banco Central
+falhar e houver cotação guardada, mesmo vencida, ela volta com a `data`
+original. Pedidos simultâneos da mesma moeda passam um de cada vez pela
+renovação e relêem o cache antes de tentar a fonte. Sem migration e sem
+variável de ambiente. Testes em `tests/test_cotacao.py`, com `httpx` falso.
 
 ## Data do dia (servidor)
 
@@ -169,7 +180,36 @@ cabeçalho, acabou — inclusive numa última página cheia, porque o servidor
 faz uma consulta de existência em vez de inferir pelo tamanho. Quem quer
 página menor manda `limit` (por exemplo, `limit=20`). Baixar o padrão
 para 20 fica para depois da confirmação de que os apps publicados já
-paginam. Testes em `tests/test_ciclos_resumo.py`.
+paginam. O CORS expõe `X-Proximo-Antes-De` para clientes web.
+Testes em `tests/test_ciclos_resumo.py`.
+
+## Pacote ZIP do export (servidor)
+
+Spec: `docs/pacote-zip.md`. `GET /ciclos/{id}/export?formato=zip` (mesma rota,
+login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
+`comprovantes/NNN_AAAA-MM-DD_titulo.ext`, com `NNN` igual à coluna "#" do PDF.
+
+- `export_service.gerar_zip` monta num temporário em `ZIP_PASTA`
+  (`EXPORT_ZIP_PASTA`, padrão `<tmp>/softspend-pacotes`), `ZIP_STORED`;
+  `storage_service.baixar_original` copia cada nota em blocos de 1 MB para
+  um arquivo parcial (nunca a nota inteira na memória).
+- O PDF ganha miniatura + nome do arquivo e o CSV a coluna "Arquivo do
+  comprovante" só dentro do ZIP (`arquivos_zip`); sem ele, `gerar_pdf` e
+  `gerar_csv` saem com os bytes de antes.
+- Nota que não baixou — inclusive key fora de `comprovantes/<id do dono>/`,
+  que nunca é baixada e vira log só com o id do gasto: `FALTANDO.txt` e
+  "(indisponível)", status 200.
+- Mais de 400 notas ou 300 MB somando notas, PDF, CSV e `FALTANDO.txt`:
+  `413 pacote_grande_demais`. Um pacote por vez (espera 30 s) e disco com
+  300 MB + 100 MB livres, senão `503 tente_de_novo`. Sem bucket: 503.
+  `5/hour` por usuário só para `formato=zip` (`exempt_when`).
+- O ZIP é apagado no `finally` do envio (`_PacoteTemporarioResponse`), em
+  erro e na subida da API (`lifespan` → `limpar_temporarios`); se o erro
+  acontece depois da montagem mas antes do envio, o
+  `PacoteTemporarioMiddleware` externo apaga o caminho de `request.state`.
+  Nunca vai para o bucket. Log só com contagens, tamanho e tempo.
+- Testes em `tests/test_export_zip.py` (S3 falso). A comparação de bytes do
+  PDF/CSV usa a cópia congelada `tests/dados/export_service_antes.py`.
 
 ## Isolamento por usuário (UUID)
 
@@ -213,14 +253,24 @@ Leitura de comprovante e de fatura com o Claude (`docs/leitura-por-claude.md`;
 - Testes usam `tests/claude_falso.py` (`ClienteClaudeFalso`, `erro_api`);
   nenhum chama a Anthropic.
 
-O teto diário (`services/limite_ia.py`, `docs/publicacao.md` §3) é um
-contador em memória por (usuário, tipo, data UTC) protegido por
-`threading.Lock`; o uvicorn roda num processo só e reiniciar zera a
-contagem. O `contar` roda depois do login, da assinatura e da validação do
-arquivo, e antes da chamada ao Claude — arquivo recusado na validação não
-gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e CSV não vão à
-IA). Estourado, a resposta é `429` com `{"error": "daily_ai_limit"}` e
-`request_id`.
+O teto diário (`services/limite_ia.py`, `docs/publicacao.md` §3) fica na
+tabela `uso_ia`, uma linha por (usuário, tipo, data UTC). A reserva usa um
+upsert dentro de uma transação curta, com commit imediato quando há vaga:
+deploy/restart não zera a contagem, o mesmo teto vale para todos os
+workers/processos e um rollback posterior da requisição não devolve uma
+leitura que a IA respondeu.
+No MySQL a decisão não sai do `rowcount`: o SQLAlchemy liga
+`CLIENT_FOUND_ROWS`, que conta a linha encontrada mesmo quando o UPDATE não
+muda valor. O upsert usa `teto + 1` como sentinela de recusa, o serviço relê
+`n` enquanto a transação ainda segura o lock da linha e o rollback desfaz a
+sentinela antes do 429; `n == teto` é reserva válida, não recusa. Como commit
+e rollback encerram a transação em andamento, `contar`/`devolver` só podem ser
+chamados antes de qualquer escrita de domínio pendente (as duas rotas atuais
+são leituras até aí). O `contar` roda depois do login, da assinatura e da
+validação do arquivo, e antes da chamada ao Claude — arquivo recusado na
+validação não gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e CSV
+não vão à IA). Estourado, a resposta é `429` com
+`{"error": "daily_ai_limit"}` e `request_id`.
 
 Armazenamento de notas fiscais (`services/storage_service.py`), compatível com
 AWS S3, Cloudflare R2, Supabase Storage e MinIO:
@@ -244,9 +294,17 @@ Open Finance com Pluggy (`services/open_finance_service.py`):
 | `PLUGGY_CLIENT_ID` | — | Credencial da aplicação no Pluggy; sem ela `/api/connect-token` responde 503 |
 | `PLUGGY_CLIENT_SECRET` | — | Segredo da aplicação no Pluggy; somente no backend |
 | `PLUGGY_API_URL` | `https://api.pluggy.ai` | Base URL da API |
-| `PLUGGY_WEBHOOK_URL` | — | URL pública HTTPS enviada no connect token; deve apontar para `/api/webhooks/pluggy` |
-| `PLUGGY_WEBHOOK_SECRET` | — | **Obrigatória** para habilitar o webhook; use no header `X-Pluggy-Webhook-Secret` ao registrar o webhook pela API do Pluggy ou como `?token=` em `PLUGGY_WEBHOOK_URL` |
+| `PLUGGY_WEBHOOK_SECRET` | — | **Obrigatória** para habilitar o webhook; cadastre no Dashboard do Pluggy como valor do header `X-Pluggy-Webhook-Secret` |
 | `PLUGGY_TIMEOUT_SECONDS` | `10` | Timeout das chamadas HTTP ao Pluggy |
+
+O webhook precisa ser cadastrado no Dashboard do Pluggy com URL pública
+`https://<domínio>/api/webhooks/pluggy` e o segredo no header
+`X-Pluggy-Webhook-Secret`. O servidor aceita o segredo **somente nesse
+cabeçalho**; `?token=` não é aceito porque query string vai para access logs.
+Um `webhookUrl` em Item/Connect Token não envia headers customizados, então o
+backend não envia mais `webhookUrl` no connect token e `PLUGGY_WEBHOOK_URL`
+saiu de uso. Se algum ambiente já usou `?token=`, trate o valor como vazado e
+gere um segredo novo ao cadastrar o header.
 
 A importação roda em background nos eventos `item/created`, `item/updated`,
 `transactions/created` e `transactions/updated`. Também existe sincronização
@@ -275,9 +333,13 @@ são buscadas por `GET /v2/transactions` e vinculadas à fatura por
 `creditCardMetadata.billId` quando o Pluggy envia esse campo. Após a
 importação, `services/open_finance_reconciliation_service.py` compara gastos
 ainda não vinculados com transações do mesmo usuário usando valor exato,
-janela de data e similaridade textual. `GastoResponse` expõe
+janela de data e similaridade textual. Na volta em lote, `conciliar_usuario`
+lê as transações sem vínculo uma única vez e as indexa em memória por valor e
+dia; a criação/edição de um gasto individual segue consultando só a janela no
+banco. `GastoResponse` expõe
 `open_finance_status` (`PENDENTE`, `AUTO_MATCHED`, `REVIEW` ou `CONFIRMED`) e
-o detalhe em `open_finance_match`.
+o detalhe em `open_finance_match`. Testes em
+`tests/test_open_finance_conciliacao.py`.
 
 no app: ver `JoaoFarhat/SoftSpend`.
 
@@ -428,7 +490,9 @@ assinatura é da conta e vale nas duas lojas, na **mesma linha** de
   (`subscriptionsv2.get`, `acknowledge`, token OIDC do Pub/Sub), por `urllib`
   (o `httpx` loga a URL com o token). Fábricas trocadas nos testes:
   `obter_cliente_google()` e `_claims_do_token(token)`. Nunca loga o
-  `purchase_token` inteiro (`token_curto`) nem as credenciais.
+  `purchase_token` inteiro (`token_curto`) nem as credenciais. As chaves
+  públicas do OIDC valem 1 h em memória; a cópia vencida é reserva por no
+  máximo 24 h numa queda do Google.
 - `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
   produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
   409 token de outra conta, 503 sem configuração ou Google fora.

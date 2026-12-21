@@ -8,7 +8,10 @@ cada teste porque ele é memória de processo.
 import importlib
 import re
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -250,6 +253,107 @@ def test_moeda_fora_da_lista_ou_brl_da_422(client, httpx_falso, moeda):
     assert httpx_falso.chamadas == []
 
 
+def test_sem_ptax_na_janela_fica_em_cache_por_uma_hora(
+    client, httpx_falso, monkeypatch
+):
+    _hoje(monkeypatch, 2026, 12, 8)  # terça-feira
+
+    primeira = client.get("/cotacao/USD")
+
+    assert primeira.status_code == 404
+    assert primeira.json()["error"] == "cotacao_indisponivel"
+    # 8, 7, 4, 3, 2 e 1 de dezembro: os dias úteis da janela de 8 dias.
+    assert len(httpx_falso.chamadas) == 6
+
+    httpx_falso.erro = httpx.TimeoutException("não deveria ir à rede")
+    segunda = client.get("/cotacao/USD")
+
+    assert segunda.status_code == 404
+    assert segunda.json()["error"] == "cotacao_indisponivel"
+    assert len(httpx_falso.chamadas) == 6
+
+
+def test_cache_negativo_vencido_nao_esconde_falha_do_banco_central(
+    client, httpx_falso, monkeypatch
+):
+    relogio = [datetime.now(timezone.utc)]
+    monkeypatch.setattr(cotacao_service, "_agora", lambda: relogio[0])
+    _hoje(monkeypatch, 2026, 12, 8)
+
+    primeira = client.get("/cotacao/USD")
+    assert primeira.status_code == 404
+
+    relogio[0] += timedelta(hours=1, seconds=1)
+    httpx_falso.erro = httpx.TimeoutException("tempo esgotado")
+    segunda = client.get("/cotacao/USD")
+
+    assert segunda.status_code == 503
+    assert segunda.json()["error"] == "banco_central_indisponivel"
+
+
+def test_pedidos_simultaneos_com_cache_vencido_fazem_uma_busca_so(
+    httpx_falso, monkeypatch
+):
+    relogio = [datetime.now(timezone.utc)]
+    monkeypatch.setattr(cotacao_service, "_agora", lambda: relogio[0])
+    _hoje(monkeypatch, 2026, 12, 8)
+    httpx_falso.corpos[("USD", "12-08-2026")] = _corpo_ptax("5.1111")
+
+    inicial = cotacao_service.buscar_cotacao("USD")
+    assert inicial.cotacao == Decimal("5.111100")
+    relogio[0] += timedelta(hours=1, seconds=1)
+
+    comecou_rede = threading.Event()
+    liberar_rede = threading.Event()
+    chamadas_rede = [0]
+
+    def get_lento(url, **kwargs):
+        chamadas_rede[0] += 1
+        comecou_rede.set()
+        liberar_rede.wait(2)
+        return RespostaHttpxFalsa(_corpo_ptax("5.5555"))
+
+    monkeypatch.setattr(cotacao_service.httpx, "get", get_lento)
+
+    trava_original = cotacao_service._trava_da_moeda
+    entradas_na_trava = []
+    entradas_lock = threading.Lock()
+    segunda_na_trava = threading.Event()
+
+    class TravaObservada:
+        def __init__(self, trava):
+            self._trava = trava
+
+        def __enter__(self):
+            with entradas_lock:
+                entradas_na_trava.append(threading.get_ident())
+                if len(entradas_na_trava) == 2:
+                    segunda_na_trava.set()
+            return self._trava.__enter__()
+
+        def __exit__(self, *args):
+            return self._trava.__exit__(*args)
+
+    def trava_observada(moeda):
+        return TravaObservada(trava_original(moeda))
+
+    monkeypatch.setattr(cotacao_service, "_trava_da_moeda", trava_observada)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        primeiro = pool.submit(cotacao_service.buscar_cotacao, "USD")
+        assert comecou_rede.wait(2)
+        segundo = pool.submit(cotacao_service.buscar_cotacao, "USD")
+        assert segunda_na_trava.wait(2)
+        liberar_rede.set()
+
+        resultado_primeiro = primeiro.result(timeout=2)
+        resultado_segundo = segundo.result(timeout=2)
+
+    assert chamadas_rede[0] == 1
+    assert resultado_primeiro.cotacao == Decimal("5.555500")
+    assert resultado_segundo.cotacao == Decimal("5.555500")
+
+
 def test_tempo_esgotado_sem_cache_da_503(client, httpx_falso, monkeypatch):
     _hoje(monkeypatch, 2026, 12, 8)
     httpx_falso.erro = httpx.TimeoutException("tempo esgotado")
@@ -299,7 +403,31 @@ def test_cache_vencido_volta_se_o_banco_central_estiver_fora(
     assert len(httpx_falso.chamadas) == 2
 
 
-def test_boletim_sem_tipo_usa_o_ultimo_valor_valido(
+def test_busca_respeita_teto_total_de_quinze_segundos(client, monkeypatch):
+    _hoje(monkeypatch, 2026, 12, 8)
+    relogio = [0.0]
+    timeouts = []
+
+    def get_lento_vazio(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        # Resposta vazia que chega quase no limite de cada chamada: sem o
+        # teto total, os dias úteis da janela prenderiam a thread em fila.
+        relogio[0] += 4.9
+        return RespostaHttpxFalsa({"value": []})
+
+    monkeypatch.setattr(cotacao_service, "_monotonico", lambda: relogio[0])
+    monkeypatch.setattr(cotacao_service.httpx, "get", get_lento_vazio)
+
+    resposta = client.get("/cotacao/USD")
+
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == "banco_central_indisponivel"
+    assert len(timeouts) == 4
+    assert timeouts[:3] == [5.0, 5.0, 5.0]
+    assert timeouts[3] == pytest.approx(0.3)
+
+
+def test_boletim_sem_tipo_nao_conta_como_ptax(
     client, httpx_falso, monkeypatch
 ):
     _hoje(monkeypatch, 2026, 12, 8)
@@ -309,8 +437,11 @@ def test_boletim_sem_tipo_usa_o_ultimo_valor_valido(
             {"cotacaoVenda": "0.039999"},
         ]
     }
+    httpx_falso.corpos[("JPY", "12-07-2026")] = _corpo_ptax("0.039222")
 
     resposta = client.get("/cotacao/JPY")
 
     assert resposta.status_code == 200, resposta.text
-    assert resposta.json()["cotacao"] == "0.039999"
+    assert resposta.json()["cotacao"] == "0.039222"
+    assert resposta.json()["data"] == "2026-12-07"
+    assert len(httpx_falso.chamadas) == 2

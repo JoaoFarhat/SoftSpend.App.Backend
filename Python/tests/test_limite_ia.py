@@ -11,6 +11,7 @@ import importlib
 import io
 import logging
 import sys
+import threading
 from datetime import date
 
 import pytest
@@ -19,6 +20,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.pdfgen import canvas
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
 from claude_falso import (
     ClienteClaudeFalso,
@@ -133,8 +136,54 @@ def _fatura_pdf(client: TestClient, conteudo: bytes | None = None):
 # ---------------------------------------------------------------- fixtures
 
 
+def _contar(SessionLocal, user_id: str, tipo: str, hoje: date):
+    with SessionLocal() as db:
+        return limite_ia.contar(db, user_id, tipo, hoje=hoje)
+
+
+def _devolver(SessionLocal, user_id: str, tipo: str, hoje: date):
+    with SessionLocal() as db:
+        limite_ia.devolver(db, user_id, tipo, hoje=hoje)
+
+
+def _usado(SessionLocal, user_id: str, tipo: str, hoje: date) -> int:
+    import models
+
+    with SessionLocal() as db:
+        uso = db.query(models.UsoIA).filter_by(
+            usuario_id=user_id, tipo=tipo, dia=hoje
+        ).one_or_none()
+        return uso.n if uso is not None else 0
+
+
+def _preparar_banco(caminho, criar_usuarios: bool = True):
+    """SQLite de arquivo com a tabela de cota e os dois usuários do teste."""
+    from database import Base
+    import models
+
+    engine = create_engine(f"sqlite:///{caminho}")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    if criar_usuarios:
+        with SessionLocal() as db:
+            db.add_all(
+                [
+                    models.User(
+                        id=USER_A, nome="A", username="a", email="a@e.com",
+                        senha_hash="hash",
+                    ),
+                    models.User(
+                        id=USER_B, nome="B", username="b", email="b@e.com",
+                        senha_hash="hash",
+                    ),
+                ]
+            )
+            db.commit()
+    return engine, SessionLocal
+
+
 @pytest.fixture
-def app_limite(monkeypatch):
+def app_limite(monkeypatch, tmp_path):
     monkeypatch.setenv("SECRET_KEY", "access-secret-com-pelo-menos-32-chars!!")
     monkeypatch.setenv(
         "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
@@ -147,21 +196,40 @@ def app_limite(monkeypatch):
     app = importlib.import_module("main").app
 
     import limiter as limiter_module
+    from database import get_db
 
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
+    engine, SessionLocal = _preparar_banco(tmp_path / "limite_ia.db")
+
+    def override_db():
+        db = SessionLocal()
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     from dependencies import get_current_user_id
 
+    app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user_id] = lambda: USER_A
+    app.SessionLocal = SessionLocal
 
-    limite_ia._contadores.clear()
     claude_client._ultimo_log.clear()
     try:
         yield app
     finally:
-        limite_ia._contadores.clear()
         claude_client._ultimo_log.clear()
         app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.fixture
+def db_sessionmaker(app_limite):
+    return app_limite.SessionLocal
 
 
 @pytest.fixture
@@ -243,43 +311,24 @@ def test_outro_usuario_nao_e_afetado(app_limite, client, claude, monkeypatch):
     assert _fatura_pdf(outro).status_code == 200
 
 
-def test_dia_seguinte_zera(client, claude, monkeypatch):
+def test_dia_seguinte_recomeca_a_contagem(db_sessionmaker, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
     hoje = date(2026, 11, 15)
     amanha = date(2026, 11, 16)
 
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
     with pytest.raises(HTTPException) as erro:
-        limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+        _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
     assert erro.value.status_code == 429
 
     # A virada da data UTC recomeça a contagem; a cota de outro tipo é
     # independente da de comprovante.
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=amanha)
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=amanha)
-    limite_ia.contar(USER_A, limite_ia.FATURA, hoje=hoje)
-
-
-def test_virada_do_dia_descarta_contadores_velhos(app_limite, monkeypatch):
-    """Chaves de outra data são apagadas no `contar`: memória não cresce."""
-    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
-    monkeypatch.setenv("IA_LIMITE_DIARIO_FATURA", "2")
-    hoje = date(2026, 11, 15)
-    amanha = date(2026, 11, 16)
-
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    limite_ia.contar(USER_B, limite_ia.FATURA, hoje=hoje)
-
-    # O primeiro pedido de D+1 joga fora todas as chaves de D.
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=amanha)
-    assert set(limite_ia._contadores) == {(USER_A, limite_ia.COMPROVANTE, amanha)}
-
-    # O teto de D+1 continua valendo.
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=amanha)
-    with pytest.raises(HTTPException) as erro:
-        limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=amanha)
-    assert erro.value.status_code == 429
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, amanha)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, amanha)
+    _contar(db_sessionmaker, USER_A, limite_ia.FATURA, hoje)
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 2
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, amanha) == 2
 
 
 def test_zero_desliga(client, claude, monkeypatch):
@@ -594,28 +643,163 @@ def test_recusa_do_modelo_conta(client, claude, monkeypatch):
     assert _fatura_pdf(client).status_code == 429
 
 
-def test_devolver_nao_fica_negativo(app_limite, monkeypatch):
+def test_devolver_nao_fica_negativo(db_sessionmaker, monkeypatch):
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "2")
     hoje = date(2026, 11, 16)
-    chave = (USER_A, limite_ia.COMPROVANTE, hoje)
 
-    # Sem ter contado, não cria chave nem desce.
-    limite_ia.devolver(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    assert chave not in limite_ia._contadores
+    # Sem ter contado, não cria linha nem desce.
+    _devolver(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 0
 
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    limite_ia.devolver(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    limite_ia.devolver(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    assert limite_ia._contadores[chave] == 0
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    _devolver(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    _devolver(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 0
 
     # O par (contar, devolver) não comeu o teto: ainda cabem 2 no dia.
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
     with pytest.raises(HTTPException) as erro:
-        limite_ia.contar(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+        _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
     assert erro.value.status_code == 429
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 2
 
     # Com o teto desligado o `contar` não conta: `devolver` é no-op.
     monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "0")
-    limite_ia.devolver(USER_A, limite_ia.COMPROVANTE, hoje=hoje)
-    assert limite_ia._contadores[chave] == 2
+    _devolver(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 2
+
+
+# ------------------------------------------------- persistência e corrida
+
+
+def test_contar_usa_a_propria_conexao_mesmo_com_pool_de_uma(
+    tmp_path, monkeypatch
+):
+    """Com pool de 1 conexão, a reserva não espera por uma 2ª conexão.
+
+    A sessão da requisição já segurou a única conexão com um `SELECT`; o
+    upsert usa essa mesma conexão e o commit imediato a devolve ao pool.
+    """
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    hoje = date(2026, 11, 16)
+    from database import Base
+    import models
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'pool.db'}",
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=1,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as db:
+        db.add(
+            models.User(
+                id=USER_A, nome="A", username="a", email="a@e.com",
+                senha_hash="hash",
+            )
+        )
+        db.commit()
+
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        assert engine.pool.checkedout() == 1
+        limite_ia.contar(db, USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+        assert engine.pool.checkedout() == 0
+    finally:
+        db.close()
+        engine.dispose()
+
+    engine_consulta, SessionLocalConsulta = _preparar_banco(
+        tmp_path / "pool.db", criar_usuarios=False
+    )
+    try:
+        assert _usado(SessionLocalConsulta, USER_A, limite_ia.COMPROVANTE, hoje) == 1
+    finally:
+        engine_consulta.dispose()
+
+
+def test_reinicio_nao_zera_a_cota(tmp_path, monkeypatch):
+    """Fechado o processo (engine e sessões), a contagem continua no banco."""
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    hoje = date(2026, 11, 16)
+    caminho = tmp_path / "cota.db"
+
+    engine, SessionLocal = _preparar_banco(caminho)
+    _contar(SessionLocal, USER_A, limite_ia.COMPROVANTE, hoje)
+    engine.dispose()  # simula o deploy/restart: nada além do arquivo sobrevive
+
+    engine_novo, SessionLocalNovo = _preparar_banco(caminho, criar_usuarios=False)
+    try:
+        with pytest.raises(HTTPException) as erro:
+            _contar(SessionLocalNovo, USER_A, limite_ia.COMPROVANTE, hoje)
+        assert erro.value.status_code == 429
+        assert _usado(SessionLocalNovo, USER_A, limite_ia.COMPROVANTE, hoje) == 1
+    finally:
+        engine_novo.dispose()
+
+
+def test_duas_reservas_simultaneas_no_limite_deixam_so_uma_passar(
+    tmp_path, monkeypatch
+):
+    """Duas threads disputam a última vaga: o upsert só deixa uma incrementar."""
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    hoje = date(2026, 11, 16)
+    engine, SessionLocal = _preparar_banco(tmp_path / "corrida.db")
+    portao = threading.Barrier(3)
+    resultados = []
+    erros = []
+
+    def reservar():
+        try:
+            with SessionLocal() as db:
+                portao.wait(timeout=5)
+                limite_ia.contar(db, USER_A, limite_ia.COMPROVANTE, hoje=hoje)
+                resultados.append("passou")
+        except HTTPException as exc:
+            if exc.status_code == 429:
+                resultados.append("429")
+            else:
+                erros.append(exc)
+        except Exception as exc:  # noqa: BLE001 - repassa qualquer falha da thread
+            erros.append(exc)
+
+    threads = [threading.Thread(target=reservar) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        portao.wait(timeout=5)
+        for thread in threads:
+            thread.join(timeout=10)
+    finally:
+        engine.dispose()
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert erros == []
+    assert sorted(resultados) == ["429", "passou"]
+
+    engine_consulta, SessionLocalConsulta = _preparar_banco(
+        tmp_path / "corrida.db", criar_usuarios=False
+    )
+    try:
+        assert _usado(SessionLocalConsulta, USER_A, limite_ia.COMPROVANTE, hoje) == 1
+    finally:
+        engine_consulta.dispose()
+
+
+def test_devolver_depois_de_erro_libera_a_vaga(db_sessionmaker, monkeypatch):
+    """Se a chamada à IA falha sem resposta, o `devolver` reabre a única vaga."""
+    monkeypatch.setenv("IA_LIMITE_DIARIO_COMPROVANTE", "1")
+    hoje = date(2026, 11, 16)
+
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    with pytest.raises(HTTPException) as erro:
+        _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    assert erro.value.status_code == 429
+
+    _devolver(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    _contar(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje)
+    assert _usado(db_sessionmaker, USER_A, limite_ia.COMPROVANTE, hoje) == 1

@@ -610,6 +610,27 @@ def test_webhook_email_nao_verificado_403(ambiente):
     assert ambiente.webhook(_mensagem(), bearer="nv").status_code == 403
 
 
+def test_webhook_corpo_acima_de_256kb_413_sem_verificar(ambiente, monkeypatch):
+    verificacoes = []
+
+    def claims_do_token(token):
+        verificacoes.append(token)
+        return ambiente.fake.claims["ok"]
+
+    monkeypatch.setattr(gp, "_claims_do_token", claims_do_token)
+    corpo = {
+        "message": {
+            "data": "x" * (300 * 1024),
+            "messageId": "m-grande",
+        },
+        "subscription": "projects/softspend/subscriptions/play-push",
+    }
+    resposta = ambiente.webhook(corpo)
+    assert resposta.status_code == 413
+    assert verificacoes == []
+    assert ambiente.notificacoes() == []
+
+
 def test_webhook_reconcilia_buscando_de_novo_no_google(ambiente):
     assert ambiente.comprar().status_code == 200
     # Renovou: o Google diz que vence daqui a 60 dias. O corpo do aviso não

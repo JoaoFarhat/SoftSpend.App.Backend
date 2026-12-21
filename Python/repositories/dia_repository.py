@@ -29,6 +29,29 @@ def find_by_client_id(db: Session, client_id: str, ciclo_id: int, para_atualizar
         query = query.with_for_update()
     return query.first()
 
+def listar_por_client_ids(
+    db: Session,
+    ciclo_id: int,
+    client_ids: list[str],
+    para_atualizar: bool = False,
+):
+    query = (
+        db.query(models.Dia)
+        .filter(
+            models.Dia.ciclo_id == ciclo_id,
+            models.Dia.client_id.in_(client_ids),
+        )
+        .order_by(models.Dia.id)
+        .options(
+            selectinload(models.Dia.gastos)
+            .selectinload(models.Gasto.open_finance_match)
+            .selectinload(models.ExpenseTransactionMatch.transacao)
+        )
+    )
+    if para_atualizar:
+        query = query.with_for_update().populate_existing()
+    return query.all()
+
 def listar_dias_por_ciclo(db: Session, ciclo_id: int, skip: int, limit: int):
     return (
         db.query(models.Dia)
@@ -53,8 +76,6 @@ def criar_dia(db: Session, dia: models.Dia):
 def criar_dias_lote(db: Session, dias: list[models.Dia]):
     db.add_all(dias)
     db.flush()
-    for dia in dias:
-        db.refresh(dia)
     return dias
 
 def incrementar_saldo(db: Session, dia_id: int, valor: Decimal):
