@@ -285,7 +285,8 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
   `POST /ciclos/{id}/convites` (dono, com assinatura; `201 {codigo,
   expira_em}`) sorteia 8 caracteres sem 0/O/1/I, válidos 7 dias e uma
   entrada, e cancela os abertos; `DELETE /ciclos/{id}/convites` (dono, sem
-  exigir assinatura) cancela. O banco guarda só o HMAC
+  exigir assinatura — desvio deliberado da tarefa, é proteção contra código
+  vazado) cancela. O banco guarda só o HMAC
   (`REFRESH_TOKEN_SECRET_KEY`); o código nunca vai para log.
   `POST /convites/aceitar {codigo}` (assinatura de quem entra, `5/minute`):
   errado, vencido, usado e cancelado dão o mesmo `400 invalid_invite_code`;
@@ -300,7 +301,8 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
 - `GET /usuario/ciclos/resumo?compartilhadas=true`: próprias e
   compartilhadas na mesma ordem (`id` desc), com o mesmo cursor `antes_de`.
   `CicloResponse` ganhou `papel` e `participantes` (nulo no resumo sem o
-  parâmetro, que não consulta participantes); `GastoResponse`, `lancado_por`
+  parâmetro, que não consulta participantes — `null` é "não carregado", não
+  "sem participantes"); `GastoResponse`, `lancado_por`
   (`criado_por`; nulo = gasto antigo ou conta apagada).
 - `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
   (vazio = dono), não quem editou — no gasto, na prévia da fatura e na volta

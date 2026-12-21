@@ -169,8 +169,12 @@ tabela; quem já entrou continua em `ciclo_participantes`.
   cancelando convite, ou removendo outra pessoa: 403 `SO_O_DONO`.
 - No `POST` de convite, o papel é conferido antes da assinatura (quem é de
   fora recebe o 404 de sempre, não o 403 da assinatura).
-- **Cancelar não exige assinatura**, de propósito: é a forma de o dono
-  invalidar um código vazado, e não pode depender de estar em dia.
+- **Cancelar não exige assinatura** — desvio deliberado da tarefa, que pedia
+  assinatura no `POST` e no `DELETE` (decisão do arquiteto em 21/12/2026):
+  invalidar um código vazado é ação de segurança do dono, não pode depender
+  de a assinatura estar em dia e não gasta nada do servidor. **Gerar** (`POST`)
+  continua exigindo assinatura; por isso o `POST`, que também cancela os
+  abertos, não serve de cancelamento para quem não paga.
 - Dono tentando sair: `400 owner_cannot_leave` (ele apaga a viagem). Remover
   quem não participa: 404 `"Participante não encontrado"`.
 
@@ -205,7 +209,11 @@ duplicar; de contas diferentes, o segundo recebe 400. Ordem das travas: viagem
   (`null` para o dono). Nunca e-mail. Vem em `POST`/`GET`/`PUT
   /ciclos/{id}`, no aceite e no resumo com `compartilhadas=true` (duas
   consultas para a página inteira). No resumo **sem** o parâmetro vem `null`
-  e nada é consultado — ele segue igual ao de antes.
+  e nada é consultado — ele segue igual ao de antes. **`null` quer dizer
+  "não carregado aqui", não "sem participantes"**: o app que precisar da lista
+  manda `compartilhadas=true`, lê a viagem ou chama
+  `GET /ciclos/{id}/participantes`. Viagem sem convidados vem com a lista só
+  com o dono, nunca `null`.
 - `GastoResponse.lancado_por`: `criado_por` (id da conta). `null` = gasto
   antigo ou de conta apagada, que vale como do dono. Quem saiu continua com o
   id no gasto, mas some de `participantes`.

@@ -22,7 +22,8 @@ class CicloResponse(BaseModel):
     papel: str = "dono"
     # Dono primeiro, depois os convidados por ordem de entrada. `null` onde o
     # servidor não os carrega: o resumo sem `compartilhadas=true`, que segue
-    # exatamente como antes (`docs/viagem-compartilhada.md` §8.5).
+    # exatamente como antes (`docs/viagem-compartilhada.md` §8.5). `null` =
+    # "não carregado", nunca "sem participantes" (sem convidados: só o dono).
     participantes: List[ParticipanteResponse] | None = None
     a_reembolsar: Dinheiro = Decimal("0.00")
 
