@@ -29,6 +29,7 @@ def _app(monkeypatch):
         "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
     )
     monkeypatch.delenv("OPEN_FINANCE_ENABLED", raising=False)
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://softspend.com.br")
     sys.modules.pop("main", None)
     return importlib.import_module("main").app
 
@@ -337,8 +338,16 @@ def test_resumo_limit_20_pagina_e_padrao_1000_devolve_tudo(ambiente):
     ciclos = [_criar_ciclo(client, f"Viagem {i}") for i in range(25)]
     esperados = [c["id"] for c in reversed(ciclos)]
 
-    primeira = client.get("/usuario/ciclos/resumo", params={"limit": 20})
+    primeira = client.get(
+        "/usuario/ciclos/resumo",
+        params={"limit": 20},
+        headers={"Origin": "https://softspend.com.br"},
+    )
     assert primeira.status_code == 200
+    assert (
+        primeira.headers.get("access-control-expose-headers")
+        == "X-Proximo-Antes-De"
+    )
     ids_primeira = [c["id"] for c in primeira.json()]
     assert ids_primeira == esperados[:20]
     assert ids_primeira == sorted(ids_primeira, reverse=True)

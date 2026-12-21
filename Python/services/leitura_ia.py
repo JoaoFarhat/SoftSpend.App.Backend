@@ -48,7 +48,7 @@ def ler(db: Session, user_id: str, tipo: str, entrada: bytes):
     leitor = _leitor(tipo)
     assinatura_service.exigir_acesso(db, user_id)
 
-    dia = limite_ia.contar(user_id, tipo)
+    dia = limite_ia.contar(db, user_id, tipo)
     with claude_client.acompanhar() as acompanhamento:
         try:
             return leitor(entrada)
@@ -56,5 +56,5 @@ def ler(db: Session, user_id: str, tipo: str, entrada: bytes):
             if not acompanhamento.respondeu:
                 # Mesma chave de data do `contar`: a virada UTC pode ter
                 # passado durante a chamada.
-                limite_ia.devolver(user_id, tipo, hoje=dia)
+                limite_ia.devolver(db, user_id, tipo, hoje=dia)
             raise

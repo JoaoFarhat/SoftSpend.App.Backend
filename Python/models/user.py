@@ -26,3 +26,6 @@ class User(Base):
     codigos_redefinicao = relationship(
         "CodigoRedefinicaoSenha", back_populates="user", cascade="all, delete-orphan"
     )
+    usos_ia = relationship(
+        "UsoIA", back_populates="usuario", cascade="all, delete-orphan"
+    )

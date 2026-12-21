@@ -121,7 +121,7 @@ def _post(client: TestClient, conteudo: bytes, nome: str, content_type: str, **f
 
 
 @pytest.fixture
-def app_fatura(monkeypatch):
+def app_fatura(monkeypatch, tmp_path):
     monkeypatch.setenv("SECRET_KEY", "access-secret-com-pelo-menos-32-chars!!")
     monkeypatch.setenv(
         "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
@@ -131,19 +131,35 @@ def app_fatura(monkeypatch):
     app = importlib.import_module("main").app
 
     import limiter as limiter_module
-    from services import limite_ia
+    import models
+    from database import Base, get_db
 
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
 
+    engine = create_engine(f"sqlite:///{tmp_path}/fatura_limite.db")
+    Base.metadata.create_all(engine)
+    session = Session(engine)
+    session.add(
+        models.User(
+            id="user-1", nome="A", username="a", email="a@e.com",
+            senha_hash="hash",
+        )
+    )
+    session.commit()
+
+    def override_db():
+        yield session
+
     from dependencies import get_current_user_id
 
+    app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user_id] = lambda: "user-1"
-    limite_ia._contadores.clear()
     try:
         yield app
     finally:
-        limite_ia._contadores.clear()
         app.dependency_overrides.clear()
+        session.close()
+        engine.dispose()
 
 
 @pytest.fixture
@@ -568,15 +584,28 @@ def test_nada_e_gravado_e_storage_nunca_chamado(client, claude, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path}/fatura.db")
     Base.metadata.create_all(engine)
     session = Session(engine)
+    session.add(
+        models.User(
+            id="user-1", nome="A", username="a", email="a@e.com",
+            senha_hash="hash",
+        )
+    )
+    session.commit()
 
     def _contagens():
+        # `uso_ia` é a única escrita esperada: é a cota diária persistente,
+        # não um dado da fatura nem um ciclo/gasto criado pela prévia.
         return {
             t: session.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar()
             for t in Base.metadata.tables
+            if t != "uso_ia"
         }
 
+    def override_db():
+        yield session
+
     app = client.app
-    app.dependency_overrides[get_db] = lambda: iter([session])
+    app.dependency_overrides[get_db] = override_db
     try:
         antes = _contagens()
         with patch(
@@ -587,6 +616,7 @@ def test_nada_e_gravado_e_storage_nunca_chamado(client, claude, tmp_path):
             resposta = _post(client, _pdf(), "fatura.pdf", "application/pdf")
         assert resposta.status_code == 200
         assert _contagens() == antes
+        assert session.execute(text("SELECT n FROM uso_ia")).scalar() == 1
         salvar.assert_not_called()
         remover.assert_not_called()
     finally:

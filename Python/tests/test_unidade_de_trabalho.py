@@ -82,7 +82,6 @@ def ambiente(monkeypatch, tmp_path):
     import database
     import limiter as limiter_module
     import models
-    from services import limite_ia
 
     monkeypatch.setenv("SECRET_KEY", "access-secret-com-pelo-menos-32-chars!!")
     monkeypatch.setenv(
@@ -124,11 +123,13 @@ def ambiente(monkeypatch, tmp_path):
     db.commit()
     db.close()
 
-    limite_ia._contadores.clear()
+    # A cota fica na tabela `uso_ia` deste SQLite (banco novo a cada teste).
+    global _FABRICA_COTA
+    _FABRICA_COTA = fabrica
     try:
         yield _Ambiente(app, fabrica, monkeypatch)
     finally:
-        limite_ia._contadores.clear()
+        _FABRICA_COTA = None
         app.dependency_overrides.clear()
         engine.dispose()
 
@@ -492,11 +493,18 @@ def _fatura_pdf(client):
     )
 
 
-def _usado(tipo: str) -> int:
-    from services import leitura_ia
+_FABRICA_COTA = None
 
-    limite = leitura_ia.limite_ia
-    return limite._contadores.get((USER_A, tipo, limite._hoje()), 0)
+
+def _usado(tipo: str) -> int:
+    import models
+    from services import limite_ia
+
+    with _FABRICA_COTA() as db:
+        uso = db.query(models.UsoIA).filter_by(
+            usuario_id=USER_A, tipo=tipo, dia=limite_ia._hoje()
+        ).one_or_none()
+        return uso.n if uso is not None else 0
 
 
 def _quebrar(monkeypatch, tipo: str, erro: Exception):
@@ -614,7 +622,7 @@ def test_sem_assinatura_nao_reserva_a_vaga_nem_chama_o_claude(
     finally:
         db.close()
     assert chamadas == []
-    assert leitura_ia.limite_ia._contadores == {}
+    assert _usado(tipo) == 0
 
 
 def test_leitura_bem_sucedida_gasta_a_vaga(ambiente, monkeypatch):

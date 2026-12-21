@@ -158,6 +158,72 @@ def test_gabarito_sem_tipo_inferencia_agrupa_fatura_e_aceita_virgula(tmp_path):
     assert faturas[0].valores == (Decimal("10.00"), Decimal("20.00"))
 
 
+@pytest.mark.parametrize("valor", ["1.500", "1,500", "1,5"])
+def test_valor_do_gabarito_sem_duas_casas_da_erro_com_a_linha(tmp_path, valor):
+    (tmp_path / "gabarito.csv").write_text(
+        "arquivo,titulo,valor,categoria\n"
+        f'nota.jpg,Título qualquer,"{valor}",OUTROS\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ml.ErroGabarito) as erro:
+        ml.carregar_gabarito(tmp_path / "gabarito.csv")
+
+    assert "linha 2" in str(erro.value)
+    assert "valor inválido" in str(erro.value)
+
+
+@pytest.mark.parametrize(
+    "valor,esperado",
+    [
+        ("1.500,00", Decimal("1500.00")),
+        ("1500,00", Decimal("1500.00")),
+        ("1500.00", Decimal("1500.00")),
+        ("12,34", Decimal("12.34")),
+    ],
+)
+def test_valor_do_gabarito_com_duas_casas_e_milhar_opcional(tmp_path, valor, esperado):
+    (tmp_path / "gabarito.csv").write_text(
+        "arquivo,titulo,valor,categoria\n"
+        f'nota.jpg,Título qualquer,"{valor}",OUTROS\n',
+        encoding="utf-8",
+    )
+
+    comprovantes, _ = ml.carregar_gabarito(tmp_path / "gabarito.csv")
+
+    assert comprovantes[0].valor == esperado
+
+
+@pytest.mark.parametrize("tipo", ["invoice", "receipt"])
+def test_tipo_do_gabarito_em_ingles_da_erro(tmp_path, tipo):
+    (tmp_path / "gabarito.csv").write_text(
+        "tipo,arquivo,titulo,valor,categoria\n"
+        f'{tipo},nota.jpg,Título qualquer,"12,34",OUTROS\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ml.ErroGabarito) as erro:
+        ml.carregar_gabarito(tmp_path / "gabarito.csv")
+
+    assert "linha 2" in str(erro.value)
+    assert "tipo inválido" in str(erro.value)
+
+
+def test_coluna_file_do_gabarito_da_erro_de_coluna(tmp_path):
+    (tmp_path / "gabarito.csv").write_text(
+        "file,titulo,valor,categoria\n"
+        'nota.jpg,Título qualquer,"12,34",OUTROS\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ml.ErroGabarito) as erro:
+        ml.carregar_gabarito(tmp_path / "gabarito.csv")
+
+    mensagem = str(erro.value)
+    assert "linha 1" in mensagem
+    assert "coluna" in mensagem
+
+
 def test_erro_do_gabarito_nao_repete_conteudo(tmp_path):
     (tmp_path / "gabarito.csv").write_text(
         "tipo,arquivo,titulo,valor,categoria\n"

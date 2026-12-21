@@ -46,19 +46,86 @@ def _data_gasto(gasto: models.Gasto):
     return data_do_dia(gasto.dia)
 
 
+def _data_transacao(transacao):
+    data = getattr(transacao, "date", None)
+    # A coluna do ORM é DateTime; a compra da prévia da fatura é `date`.
+    if isinstance(data, datetime):
+        return data.date()
+    return data
+
+
+def _valor_decimal(valor) -> Decimal | None:
+    if valor is None:
+        return None
+    return Decimal(str(valor))
+
+
+class _TransacoesSemMatch:
+    """Compras sem vínculo indexadas por valor e dia para a conciliação em lote.
+
+    A entrada vem ordenada por data e id, como a consulta individual; a janela
+    é percorrida em dias crescentes, então essa ordem decide os empates.
+    Estornos e compras sem valor ou data nunca são candidatos e ficam fora
+    do índice.
+    """
+
+    def __init__(self, transacoes):
+        self._por_valor = {}
+        self._total = 0
+        for transacao in transacoes:
+            if transacao.type is not None and transacao.type != "DEBIT":
+                continue
+            valor = _valor_decimal(transacao.amount)
+            data = _data_transacao(transacao)
+            if valor is None or data is None:
+                continue
+            por_data = self._por_valor.setdefault(valor, {})
+            por_data.setdefault(data, []).append(transacao)
+            self._total += 1
+
+    def __bool__(self) -> bool:
+        return self._total > 0
+
+    def para_gasto(self, gasto: models.Gasto):
+        data_gasto = _data_gasto(gasto)
+        valor = _valor_decimal(gasto.valor)
+        if not data_gasto or valor is None:
+            return []
+        por_data = self._por_valor.get(valor)
+        if not por_data:
+            return []
+
+        achados = []
+        for deslocamento in range(-1, 6):
+            achados.extend(
+                por_data.get(data_gasto + timedelta(days=deslocamento), ())
+            )
+        return achados
+
+    def remover(self, transacao) -> None:
+        valor = _valor_decimal(transacao.amount)
+        data = _data_transacao(transacao)
+        por_data = self._por_valor.get(valor) if valor is not None else None
+        if not por_data or data is None:
+            return
+        lista = por_data.get(data, [])
+        for indice, atual in enumerate(lista):
+            if atual is transacao:
+                del lista[indice]
+                self._total -= 1
+                return
+
+
 def _pontuacao(gasto: models.Gasto, transacao) -> int | None:
     if gasto.valor is None or transacao.amount is None:
         return None
-    if Decimal(str(gasto.valor)) != Decimal(str(transacao.amount)):
+    if _valor_decimal(gasto.valor) != _valor_decimal(transacao.amount):
         return None
 
     data_gasto = _data_gasto(gasto)
-    data_transacao = getattr(transacao, "date", None)
+    data_transacao = _data_transacao(transacao)
     if not data_gasto or not data_transacao:
         return None
-    # A coluna do ORM é DateTime; a compra da prévia da fatura é `date`.
-    if isinstance(data_transacao, datetime):
-        data_transacao = data_transacao.date()
 
     diferenca_dias = (data_transacao - data_gasto).days
     if diferenca_dias < -1 or diferenca_dias > 5:
@@ -107,6 +174,10 @@ def _candidatos(db: Session, gasto: models.Gasto, user_id: str):
             ),
             models.ExpenseTransactionMatch.id.is_(None),
         )
+        .order_by(
+            models.CreditCardTransaction.date,
+            models.CreditCardTransaction.id,
+        )
         .all()
     )
 
@@ -116,7 +187,10 @@ def _match_continua_valido(match: models.ExpenseTransactionMatch) -> bool:
 
 
 def conciliar_gasto(
-    db: Session, gasto: models.Gasto, user_id: str
+    db: Session,
+    gasto: models.Gasto,
+    user_id: str,
+    transacoes: _TransacoesSemMatch | None = None,
 ) -> models.ExpenseTransactionMatch | None:
     if gasto.open_finance_match:
         if _match_continua_valido(gasto.open_finance_match):
@@ -127,8 +201,13 @@ def conciliar_gasto(
             match.transacao.open_finance_match = None
         open_finance_repository.remover_match(db, match)
 
+    if transacoes is None:
+        transacoes_candidatas = _candidatos(db, gasto, user_id)
+    else:
+        transacoes_candidatas = transacoes.para_gasto(gasto)
+
     candidatos = []
-    for transacao in _candidatos(db, gasto, user_id):
+    for transacao in transacoes_candidatas:
         score = _pontuacao(gasto, transacao)
         if score is not None:
             candidatos.append((score, transacao))
@@ -152,11 +231,15 @@ def conciliar_gasto(
     )
     gasto.open_finance_match = match
     transacao.open_finance_match = match
+    if transacoes is not None:
+        transacoes.remover(transacao)
     return match
 
 
 def conciliar_usuario(db: Session, user_id: str) -> int:
-    for match in open_finance_repository.listar_matches_usuario(db, user_id):
+    for match in open_finance_repository.listar_matches_usuario(
+        db, user_id, para_conciliacao=True
+    ):
         if not _match_continua_valido(match):
             if match.gasto:
                 match.gasto.open_finance_match = None
@@ -164,16 +247,19 @@ def conciliar_usuario(db: Session, user_id: str) -> int:
                 match.transacao.open_finance_match = None
             open_finance_repository.remover_match(db, match)
 
-    # Sem compra aguardando vínculo nenhum gasto pode casar: sai antes da
-    # segunda volta, que consultaria cada gasto sem vínculo (e o `dia` de
-    # cada um) só para não achar candidato. A checagem para no primeiro
-    # registro, sem carregar a lista de compras.
-    if not open_finance_repository.existe_transacao_sem_match(db, user_id):
+    # Uma leitura traz as compras aguardando vínculo; o índice em memória
+    # responde por valor e janela de data no lugar de uma consulta por gasto.
+    # Sem compra elegível nenhum gasto pode casar, então nem os gastos são
+    # carregados.
+    transacoes = _TransacoesSemMatch(
+        open_finance_repository.listar_transacoes_sem_match(db, user_id)
+    )
+    if not transacoes:
         return 0
 
     total = 0
     for gasto in open_finance_repository.listar_gastos_sem_match(db, user_id):
-        if conciliar_gasto(db, gasto, user_id):
+        if conciliar_gasto(db, gasto, user_id, transacoes):
             total += 1
     return total
 

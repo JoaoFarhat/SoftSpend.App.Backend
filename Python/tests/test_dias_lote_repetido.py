@@ -8,7 +8,11 @@ repetido reusa o dia montado para o primeiro e a resposta mantém a ordem
 pedida, com o mesmo dia nas duas posições.
 """
 
+from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+
+from sqlalchemy import event
 
 import models
 from test_core_api import (  # noqa: F401  (`ambiente` é o fixture do core)
@@ -92,3 +96,119 @@ def test_lote_repete_client_id_ja_gravado_devolve_o_existente(ambiente):  # noqa
     assert resposta.status_code == 200
     assert [d["id"] for d in resposta.json()] == [dia["id"], dia["id"]]
     assert ambiente.session.query(models.Dia).count() == 1
+
+
+@contextmanager
+def _medir_selects(ambiente):  # noqa: F811
+    selects = []
+
+    def contar(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement.lower())
+
+    engine = ambiente.session.get_bind()
+    event.listen(engine, "before_cursor_execute", contar)
+    try:
+        yield selects
+    finally:
+        event.remove(engine, "before_cursor_execute", contar)
+
+
+def _lote_100_dias(inicio: date):
+    return [
+        {
+            **_dia_payload(
+                f"dia-{indice}",
+                f"{inicio + timedelta(days=indice)}T00:00:00Z",
+            ),
+            "data_local": (inicio + timedelta(days=indice)).isoformat(),
+        }
+        for indice in range(100)
+    ]
+
+
+def _gravar_2_gastos_por_dia(ambiente, ciclo_id: int, dias: list[dict], inicio: date):
+    sessao = ambiente.session
+    ciclo = sessao.get(models.Ciclo, ciclo_id)
+    ciclo.gasto_total = Decimal("2000.00")
+
+    gastos_para_match = []
+    for indice, dia in enumerate(dias):
+        gastos = [
+            models.Gasto(
+                client_id=f"gasto-{indice}-{numero}",
+                dia_id=dia["id"],
+                titulo=f"Gasto {indice}-{numero}",
+                valor=Decimal("10.00"),
+                categoria="ALIMENTACAO",
+            )
+            for numero in (1, 2)
+        ]
+        if indice == 0:
+            gastos_para_match = gastos
+        sessao.add_all(gastos)
+    sessao.query(models.Dia).filter(
+        models.Dia.id.in_([dia["id"] for dia in dias])
+    ).update(
+        {models.Dia.saldo: models.Dia.saldo - Decimal("20.00")},
+        synchronize_session=False,
+    )
+    sessao.flush()
+
+    cartao = models.CreditCardAccount(
+        user_id=USER_A, account_id="acc-lote-repetido", name="Cartão"
+    )
+    sessao.add(cartao)
+    sessao.flush()
+    for numero, gasto in enumerate(gastos_para_match, start=1):
+        transacao = models.CreditCardTransaction(
+            cartao_id=cartao.id,
+            user_id=USER_A,
+            transaction_id=f"tx-lote-repetido-{numero}",
+            description=f"Gasto 0-{numero}",
+            amount=Decimal("10.00"),
+            date=datetime.combine(inicio, time.min, tzinfo=timezone.utc),
+        )
+        sessao.add(transacao)
+        sessao.flush()
+        sessao.add(
+            models.ExpenseTransactionMatch(
+                gasto_id=gasto.id,
+                cartao_transacao_id=transacao.id,
+                status="REVIEW",
+                score=70,
+                method="RULES",
+            )
+        )
+    sessao.commit()
+
+
+def test_reenvio_de_100_dias_com_gastos_faz_no_maximo_6_selects(ambiente):  # noqa: F811
+    client = ambiente.como(USER_A)
+    ciclo = client.post("/ciclos", json=_ciclo_payload()).json()
+    inicio = date(2026, 11, 1)
+    lote = _lote_100_dias(inicio)
+
+    primeiro = client.post(f"/ciclos/{ciclo['id']}/dias/lote", json=lote)
+    assert primeiro.status_code == 200
+    assert len(primeiro.json()) == 100
+    assert all(dia["gastos"] == [] for dia in primeiro.json())
+
+    _gravar_2_gastos_por_dia(ambiente, ciclo["id"], primeiro.json(), inicio)
+
+    referencia = client.get(f"/ciclos/{ciclo['id']}/dias", params={"limit": 100})
+    assert referencia.status_code == 200
+    assert len(referencia.json()) == 100
+
+    with _medir_selects(ambiente) as selects:
+        segundo = client.post(f"/ciclos/{ciclo['id']}/dias/lote", json=lote)
+
+    assert segundo.status_code == 200
+    assert len(segundo.json()) == 100
+    assert all(len(dia["gastos"]) == 2 for dia in segundo.json())
+    assert all(
+        gasto["open_finance_match"] is not None
+        for gasto in segundo.json()[0]["gastos"]
+    )
+    assert segundo.json() == referencia.json()
+    assert len(selects) <= 6, selects

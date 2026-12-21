@@ -12,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from limiter import get_real_ip
 from services.assinatura_service import AssinaturaNecessaria, ERRO_SEM_ASSINATURA
+from services import export_service
 from logging_config import request_id_var
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,30 @@ USER_AGENT_MAX_LEN = 200
 def _user_agent(request: Request) -> str:
     # O header vem do cliente sem limite e entra em toda linha do app.log.
     return request.headers.get("User-Agent", "-")[:USER_AGENT_MAX_LEN]
+
+
+class PacoteTemporarioMiddleware:
+    """Rede de segurança para apagar o ZIP se a resposta nem chegar a começar.
+
+    `_PacoteTemporarioResponse` já apaga o arquivo no `finally` do envio. Esta
+    camada cobre a janela em que o pacote foi montado, mas uma dependência ou
+    outro middleware falha antes do envio da resposta.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            estado = scope.get("state") or {}
+            caminho = estado.get(export_service.CHAVE_PACOTE_TEMPORARIO)
+            if caminho:
+                export_service.apagar_pacote(caminho)
 
 
 class RequestIDMiddleware(BaseHTTPMiddleware):

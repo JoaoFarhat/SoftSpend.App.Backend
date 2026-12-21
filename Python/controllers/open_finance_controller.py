@@ -235,10 +235,7 @@ def remover_match(
     return resposta
 
 
-def _validar_webhook(
-    request: Request,
-    x_pluggy_webhook_secret: str | None,
-) -> None:
+def _validar_webhook(x_pluggy_webhook_secret: str | None) -> None:
     expected = os.getenv("PLUGGY_WEBHOOK_SECRET")
     if not expected:
         logger.error("PLUGGY_WEBHOOK_SECRET não configurado")
@@ -246,8 +243,9 @@ def _validar_webhook(
             status_code=503, detail="Webhook do Pluggy não configurado"
         )
 
-    recebido = x_pluggy_webhook_secret or request.query_params.get("token")
-    if not recebido or not hmac.compare_digest(recebido, expected):
+    if not x_pluggy_webhook_secret or not hmac.compare_digest(
+        x_pluggy_webhook_secret, expected
+    ):
         raise HTTPException(status_code=401, detail="Webhook não autorizado")
 
 
@@ -258,7 +256,7 @@ async def handle_pluggy_webhook(
     background_tasks: BackgroundTasks,
     x_pluggy_webhook_secret: str | None = Header(default=None),
 ):
-    _validar_webhook(request, x_pluggy_webhook_secret)
+    _validar_webhook(x_pluggy_webhook_secret)
 
     corpo = await request.body()
     if not corpo:

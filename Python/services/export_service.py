@@ -1,13 +1,25 @@
-"""Geracao dos relatorios de gastos de um ciclo (CSV e PDF).
+"""Geracao dos relatorios de gastos de um ciclo (CSV, PDF e pacote ZIP).
 
 O PDF e montado em memoria e devolvido ao client; nada e persistido no bucket.
 As miniaturas dos comprovantes sao baixadas em paralelo, porque o gargalo do
 export e a latencia do S3, nao a CPU de montar o documento.
+
+O pacote ZIP (`gerar_zip`, `docs/pacote-zip.md`) e montado num arquivo
+temporario no disco, com as notas originais baixadas uma por vez direto para
+arquivo: o tamanho das notas nunca passa pela memoria.
 """
 
 import csv
 import io
 import logging
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -103,12 +115,16 @@ def _moeda(valor: Decimal | None) -> str:
     return "-R$ " + numero[1:] if numero.startswith("-") else "R$ " + numero
 
 
+def _tem_moeda_original_completa(gasto: models.Gasto) -> bool:
+    return bool(
+        gasto.moeda_original
+        and gasto.valor_original is not None
+        and gasto.cotacao is not None
+    )
+
+
 def _texto_moeda_original(gasto: models.Gasto) -> str | None:
-    if (
-        not gasto.moeda_original
-        or gasto.valor_original is None
-        or gasto.cotacao is None
-    ):
+    if not _tem_moeda_original_completa(gasto):
         return None
 
     simbolo = SIMBOLOS_MOEDA.get(gasto.moeda_original, gasto.moeda_original)
@@ -142,11 +158,7 @@ def _valor_csv(valor, casas: int = 2) -> str:
 
 
 def _campos_moeda_csv(gasto: models.Gasto) -> list[str]:
-    if (
-        not gasto.moeda_original
-        or gasto.valor_original is None
-        or gasto.cotacao is None
-    ):
+    if not _tem_moeda_original_completa(gasto):
         return ["", "", ""]
     return [
         _celula_csv(gasto.moeda_original),
@@ -180,11 +192,43 @@ def nome_arquivo(ciclo: models.Ciclo, formato: str) -> str:
     return f"gastos-{titulo.lower()}-{ciclo.id}.{formato}"
 
 
-def gerar_csv(ciclo: models.Ciclo) -> bytes:
+def _gastos_numerados(ciclo: models.Ciclo):
+    """(numero, dia, gasto) na ordem do PDF; o numero e o da coluna "#".
+
+    O `gerar_pdf` numera so os gastos, dia a dia, na ordem de `_dias_ordenados`
+    e `_gastos_do_dia` (dia sem gasto nao conta); aqui e a mesma conta.
+    """
+    numero = 0
+    for dia in _dias_ordenados(ciclo):
+        for gasto in _gastos_do_dia(dia):
+            numero += 1
+            yield numero, dia, gasto
+
+
+# Texto do relatorio para a nota que nao entrou no pacote.
+INDISPONIVEL = "(indisponível)"
+
+
+def _arquivo_no_pacote(gasto: models.Gasto, arquivos_zip: dict[str, str | None]) -> str:
+    """Caminho da nota dentro do ZIP, para a coluna do CSV."""
+    if not gasto.comprovante_key:
+        return ""
+    nome = arquivos_zip.get(gasto.comprovante_key)
+    return f"{PASTA_COMPROVANTES}{nome}" if nome else INDISPONIVEL
+
+
+def gerar_csv(
+    ciclo: models.Ciclo,
+    arquivos_zip: dict[str, str | None] | None = None,
+) -> bytes:
     """Uma linha por gasto, com o dia repetido para facilitar filtro/pivot.
 
     Usa `;` e BOM porque o Excel em pt-BR abre CSV com virgula numa unica coluna
     e perde os acentos sem o BOM.
+
+    `arquivos_zip` (so no pacote ZIP: `comprovante_key` -> nome do arquivo, ou
+    `None` se a nota nao baixou) acrescenta a coluna "Arquivo do comprovante" no
+    fim. Sem ele o CSV sai exatamente como antes do pacote.
     """
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";", quoting=csv.QUOTE_MINIMAL)
@@ -195,33 +239,44 @@ def gerar_csv(ciclo: models.Ciclo) -> bytes:
     writer.writerow(["Gasto total", _valor_csv(ciclo.gasto_total)])
     writer.writerow(["Diária", _valor_csv(ciclo.diaria)])
     writer.writerow([])
-    writer.writerow([
+    cabecalho = [
         "Data", "Saldo do dia", "Título", "Categoria", "Valor", "Tem comprovante",
         "Moeda", "Valor original", "Cotação",
-    ])
+    ]
+    if arquivos_zip is not None:
+        cabecalho.append("Arquivo do comprovante")
+    writer.writerow(cabecalho)
 
     for dia in _dias_ordenados(ciclo):
         saldo = _valor_csv(dia.saldo)
         for gasto in _gastos_do_dia(dia):
-            writer.writerow([
+            linha = [
                 _data(data_do_dia(dia)),
                 saldo,
                 _celula_csv(gasto.titulo),
                 _rotulo_categoria(gasto.categoria),
                 _valor_csv(gasto.valor),
                 "sim" if gasto.comprovante_key else "não",
-            ] + _campos_moeda_csv(gasto))
+            ] + _campos_moeda_csv(gasto)
+            if arquivos_zip is not None:
+                linha.append(_arquivo_no_pacote(gasto, arquivos_zip))
+            writer.writerow(linha)
 
     return buffer.getvalue().encode("utf-8-sig")
 
 
-def _baixar_thumbs(ciclo: models.Ciclo) -> dict[str, bytes]:
-    """Baixa as miniaturas em paralelo, indexadas por comprovante_key."""
+def _baixar_thumbs(ciclo: models.Ciclo, so_estas: set[str] | None = None) -> dict[str, bytes]:
+    """Baixa as miniaturas em paralelo, indexadas por comprovante_key.
+
+    `so_estas` (pacote ZIP) limita as keys: a nota que nao entrou no pacote
+    nao tem a miniatura pedida de novo.
+    """
     keys = [
         gasto.comprovante_key
         for dia in _dias_ordenados(ciclo)
         for gasto in _gastos_do_dia(dia)
         if gasto.comprovante_key
+        and (so_estas is None or gasto.comprovante_key in so_estas)
     ]
 
     if not keys or not storage_service.esta_configurado():
@@ -241,6 +296,44 @@ def _celula_valor(gasto: models.Gasto, estilos) -> Paragraph:
     return Paragraph(texto, estilos["valor"])
 
 
+def _imagem_da_miniatura(gasto: models.Gasto, thumbs: dict[str, bytes]) -> Image | None:
+    """Miniatura pronta para a tabela; `None` se nao baixou ou nao abre."""
+    dados = thumbs.get(gasto.comprovante_key)
+    if not dados:
+        return None
+
+    try:
+        leitor = ImageReader(io.BytesIO(dados))
+        largura, altura = leitor.getSize()
+        escala = min(COMPROVANTE_LARGURA_MAX / largura, COMPROVANTE_ALTURA_MAX / altura)
+        return Image(io.BytesIO(dados), width=largura * escala, height=altura * escala)
+    except Exception as erro:
+        logger.warning(
+            "Falha ao embutir comprovante %s: %s", gasto.comprovante_key, type(erro).__name__
+        )
+        return None
+
+
+def _celula_comprovante_do_pacote(
+    gasto: models.Gasto,
+    thumbs: dict[str, bytes],
+    arquivos_zip: dict[str, str | None],
+    estilos,
+):
+    """Miniatura e o nome do arquivo da nota dentro do ZIP (no lugar do link,
+    que vence em `S3_URL_EXPIRACAO`). Nota que nao baixou: "(indisponível)"."""
+    if not gasto.comprovante_key:
+        return Paragraph("-", estilos["celula"])
+
+    nome = arquivos_zip.get(gasto.comprovante_key)
+    if not nome:
+        return Paragraph(INDISPONIVEL, estilos["celula"])
+
+    rotulo = Paragraph(escape(f"{PASTA_COMPROVANTES}{nome}"), estilos["mini"])
+    imagem = _imagem_da_miniatura(gasto, thumbs)
+    return [imagem, rotulo] if imagem is not None else rotulo
+
+
 def _celula_comprovante(gasto: models.Gasto, thumbs: dict[str, bytes], modo: str, estilos):
     if modo == COMPROVANTE_NENHUM or not gasto.comprovante_key:
         return Paragraph("-", estilos["celula"])
@@ -252,20 +345,9 @@ def _celula_comprovante(gasto: models.Gasto, thumbs: dict[str, bytes], modo: str
         rotulo = "Ver PDF" if storage_service.e_pdf(gasto.comprovante_key) else "Ver imagem"
         return Paragraph(f'<link href={quoteattr(url)} color="blue">{rotulo}</link>', estilos["celula"])
 
-    dados = thumbs.get(gasto.comprovante_key)
-    if not dados:
-        return Paragraph("(indisponível)", estilos["celula"])
-
-    try:
-        leitor = ImageReader(io.BytesIO(dados))
-        largura, altura = leitor.getSize()
-        escala = min(COMPROVANTE_LARGURA_MAX / largura, COMPROVANTE_ALTURA_MAX / altura)
-        imagem = Image(io.BytesIO(dados), width=largura * escala, height=altura * escala)
-    except Exception as erro:
-        logger.warning(
-            "Falha ao embutir comprovante %s: %s", gasto.comprovante_key, type(erro).__name__
-        )
-        return Paragraph("(indisponível)", estilos["celula"])
+    imagem = _imagem_da_miniatura(gasto, thumbs)
+    if imagem is None:
+        return Paragraph(INDISPONIVEL, estilos["celula"])
 
     url = storage_service.url_do_comprovante(gasto.comprovante_key)
     if not url:
@@ -313,9 +395,19 @@ def gerar_pdf(
     ciclo: models.Ciclo,
     comprovantes: str = COMPROVANTE_IMAGEM,
     agora: datetime | None = None,
+    arquivos_zip: dict[str, str | None] | None = None,
 ) -> bytes:
+    """Relatorio em PDF.
+
+    `arquivos_zip` (so no pacote ZIP; ver `gerar_csv`) troca a celula do
+    comprovante por miniatura + nome do arquivo no pacote, e ignora
+    `comprovantes`. Sem ele o PDF sai exatamente como antes do pacote.
+    """
     estilos = _estilos()
-    thumbs = _baixar_thumbs(ciclo) if comprovantes == COMPROVANTE_IMAGEM else {}
+    if arquivos_zip is not None:
+        thumbs = _baixar_thumbs(ciclo, {key for key, nome in arquivos_zip.items() if nome})
+    else:
+        thumbs = _baixar_thumbs(ciclo) if comprovantes == COMPROVANTE_IMAGEM else {}
 
     larguras = [10 * mm, 20 * mm, 55 * mm, 25 * mm, 25 * mm, 36 * mm]
     linhas = [[
@@ -371,7 +463,11 @@ def gerar_pdf(
                 Paragraph(escape(gasto.titulo or "-"), estilos["celulaNegrito"]),
                 Paragraph(rotulo, estilos["celula"]),
                 _celula_valor(gasto, estilos),
-                _celula_comprovante(gasto, thumbs, comprovantes, estilos),
+                (
+                    _celula_comprovante(gasto, thumbs, comprovantes, estilos)
+                    if arquivos_zip is None
+                    else _celula_comprovante_do_pacote(gasto, thumbs, arquivos_zip, estilos)
+                ),
             ])
 
     if indice == 0:
@@ -434,3 +530,246 @@ def _rodape(canvas, documento):
     canvas.drawString(12 * mm, 8 * mm, "SoftSpend")
     canvas.drawRightString(A4[0] - 12 * mm, 8 * mm, f"Página {documento.page}")
     canvas.restoreState()
+
+
+# ---------------------------------------------------------------------------
+# Pacote ZIP (docs/pacote-zip.md)
+# ---------------------------------------------------------------------------
+
+PASTA_COMPROVANTES = "comprovantes/"
+NOME_PDF = "relatorio.pdf"
+NOME_CSV = "relatorio.csv"
+NOME_FALTANDO = "FALTANDO.txt"
+
+# Tetos do pacote (regra 5). Lidos na chamada, para os testes poderem baixar.
+ZIP_MAX_BYTES = 300 * 1024 * 1024
+ZIP_MAX_NOTAS = 400
+
+# Um pacote por vez no servidor (regra 6): o segundo espera ate isto e desiste.
+ZIP_ESPERA_VAGA_SEGUNDOS = 30
+
+# Folga de disco alem do teto do pacote: a vaga e solta antes do envio, entao
+# varios pacotes prontos podem estar saindo ao mesmo tempo em conexoes lentas.
+ZIP_FOLGA_DISCO_BYTES = 100 * 1024 * 1024
+
+# Pasta propria dos temporarios: na subida da API tudo o que estiver nela e
+# sobra de queda e e apagado (`limpar_temporarios`).
+ZIP_PASTA = os.getenv("EXPORT_ZIP_PASTA") or os.path.join(
+    tempfile.gettempdir(), "softspend-pacotes"
+)
+
+# Chave em `request.state` com o caminho do pacote já montado. O middleware
+# de limpeza usa essa rede de segurança se a resposta nem chegar a começar.
+CHAVE_PACOTE_TEMPORARIO = "pacote_temporario"
+
+TITULO_MAX_LETRAS = 60
+_EXTENSOES_NOTA = {"jpg", "jpeg", "png", "pdf", "heic", "webp"}
+
+_vaga_pacote = threading.BoundedSemaphore(1)
+
+
+class PacoteGrandeDemais(Exception):
+    """Mais notas ou mais bytes que os tetos: vira 413 `pacote_grande_demais`."""
+
+
+class PacoteOcupado(Exception):
+    """Outro pacote em montagem (ou disco sem folga): vira 503 `tente_de_novo`."""
+
+
+class ArmazenamentoIndisponivel(Exception):
+    """Sem bucket configurado: vira 503, como as rotas de comprovante."""
+
+
+def _titulo_seguro(titulo: str | None) -> str:
+    """So letras ASCII minusculas, numeros e hifen, ate 60 letras.
+
+    Barras, `..`, `:` e `\\` viram hifen, entao nada no titulo vira pasta ou
+    unidade de disco; o nome do arquivo sempre comeca pelo numero do gasto,
+    entao nunca e um nome reservado do Windows (`CON`, `NUL`...).
+    """
+    sem_acento = (
+        unicodedata.normalize("NFKD", titulo or "")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    texto = re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
+    texto = texto[:TITULO_MAX_LETRAS].strip("-")
+    return texto or "gasto"
+
+
+def _extensao_da_nota(key: str) -> str:
+    extensao = key.rpartition(".")[2].lower() if "." in key else ""
+    if extensao == "jpeg":
+        return "jpg"
+    return extensao if extensao in _EXTENSOES_NOTA else "bin"
+
+
+def nome_comprovante(numero: int, dia_calendario: date | None, titulo: str | None, key: str) -> str:
+    """`003_2026-12-08_almoco-no-aeroporto.jpg` (sem a pasta `comprovantes/`).
+
+    O numero e o da coluna "#" do PDF e e unico no pacote, entao dois gastos
+    de mesmo titulo no mesmo dia nunca colidem.
+    """
+    data_texto = dia_calendario.isoformat() if dia_calendario else "sem-data"
+    return f"{numero:03d}_{data_texto}_{_titulo_seguro(titulo)}.{_extensao_da_nota(key)}"
+
+
+def _apagar(caminho: str | None) -> None:
+    if not caminho:
+        return
+    try:
+        os.remove(caminho)
+    except FileNotFoundError:
+        pass
+    except OSError as erro:
+        logger.warning("Falha ao apagar temporario do pacote: %s", type(erro).__name__)
+
+
+def apagar_pacote(caminho: str | None) -> None:
+    """Apaga o ZIP temporario depois do envio (ou do erro)."""
+    _apagar(caminho)
+
+
+def limpar_temporarios() -> int:
+    """Apaga o que sobrou na pasta dos pacotes (queda no meio do envio).
+
+    Chamada na subida da API: com um processo so do uvicorn, nada ali esta em
+    uso nesse momento.
+    """
+    pasta = ZIP_PASTA
+    if not os.path.isdir(pasta):
+        return 0
+    apagados = 0
+    for nome in os.listdir(pasta):
+        caminho = os.path.join(pasta, nome)
+        if os.path.isfile(caminho):
+            _apagar(caminho)
+            apagados += 1
+    if apagados:
+        logger.info("Pacotes temporarios apagados na subida: %d", apagados)
+    return apagados
+
+
+def _texto_faltando(faltando: list[tuple[int, date | None, str | None]]) -> bytes:
+    linhas = [
+        "Notas que não puderam ser incluídas neste pacote",
+        "(o número é o da coluna # do relatório):",
+        "",
+    ]
+    for numero, dia_calendario, titulo in faltando:
+        linhas.append(f"{numero:03d}  {_data(dia_calendario)}  {titulo or '-'}")
+    return ("\r\n".join(linhas) + "\r\n").encode("utf-8-sig")
+
+
+def _baixar_nota_para_o_pacote(zf: zipfile.ZipFile, pasta: str, key: str, nome: str, limite: int) -> int | None:
+    """Baixa a nota para um arquivo proprio e so entao a poe no ZIP.
+
+    Baixar direto na entrada do ZIP deixaria uma entrada cortada se o
+    download falhasse no meio; com o arquivo parcial, a nota que falha so
+    vira linha do `FALTANDO.txt`.
+    """
+    descritor, parcial = tempfile.mkstemp(dir=pasta, prefix="nota-", suffix=".part")
+    try:
+        with os.fdopen(descritor, "wb") as arquivo:
+            tamanho = storage_service.baixar_original(key, arquivo, limite_bytes=limite)
+        if tamanho is None:
+            return None
+        zf.write(parcial, PASTA_COMPROVANTES + nome)
+        return tamanho
+    finally:
+        _apagar(parcial)
+
+
+def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int]:
+    arquivos_zip: dict[str, str | None] = {}
+    faltando: list[tuple[int, date | None, str | None]] = []
+    total_notas = 0
+    teto = ZIP_MAX_BYTES
+    prefixo_dono = f"comprovantes/{ciclo.id_usuario}/"
+
+    with zipfile.ZipFile(caminho, "w", compression=zipfile.ZIP_STORED) as zf:
+        for numero, dia, gasto in _gastos_numerados(ciclo):
+            key = gasto.comprovante_key
+            if not key:
+                continue
+            dia_calendario = data_do_dia(dia)
+            if not key.startswith(prefixo_dono):
+                arquivos_zip[key] = None
+                faltando.append((numero, dia_calendario, gasto.titulo))
+                # A key leva o id do usuario e nunca vai para o log.
+                logger.warning("Comprovante fora da pasta do dono ignorado no gasto %s", gasto.id)
+                continue
+
+            nome = nome_comprovante(numero, dia_calendario, gasto.titulo, key)
+            try:
+                tamanho = _baixar_nota_para_o_pacote(zf, pasta, key, nome, teto - total_notas)
+            except storage_service.LimiteExcedido:
+                raise PacoteGrandeDemais()
+            if tamanho is None:
+                arquivos_zip[key] = None
+                faltando.append((numero, dia_calendario, gasto.titulo))
+            else:
+                arquivos_zip[key] = nome
+                total_notas += tamanho
+
+        pdf_bytes = gerar_pdf(ciclo, arquivos_zip=arquivos_zip)
+        csv_bytes = gerar_csv(ciclo, arquivos_zip=arquivos_zip)
+        faltando_bytes = _texto_faltando(faltando) if faltando else b""
+        if total_notas + len(pdf_bytes) + len(csv_bytes) + len(faltando_bytes) > teto:
+            raise PacoteGrandeDemais()
+
+        zf.writestr(NOME_PDF, pdf_bytes)
+        zf.writestr(NOME_CSV, csv_bytes)
+        if faltando_bytes:
+            zf.writestr(NOME_FALTANDO, faltando_bytes)
+
+    # Os cabecalhos locais e o diretorio central tambem entram no teto.
+    if os.path.getsize(caminho) > teto:
+        raise PacoteGrandeDemais()
+
+    return len(arquivos_zip) - len(faltando), len(faltando)
+
+
+def gerar_zip(ciclo: models.Ciclo) -> str:
+    """Monta o pacote num arquivo temporario e devolve o caminho.
+
+    Quem chama apaga o arquivo depois de enviar (`apagar_pacote`); em
+    qualquer erro daqui o arquivo ja sai apagado. Nunca vai para o bucket.
+    """
+    if not storage_service.esta_configurado():
+        raise ArmazenamentoIndisponivel()
+
+    notas = sum(1 for _, _, gasto in _gastos_numerados(ciclo) if gasto.comprovante_key)
+    if notas > ZIP_MAX_NOTAS:
+        raise PacoteGrandeDemais()
+
+    if not _vaga_pacote.acquire(timeout=ZIP_ESPERA_VAGA_SEGUNDOS):
+        raise PacoteOcupado()
+
+    caminho = None
+    inicio = time.monotonic()
+    try:
+        pasta = ZIP_PASTA
+        os.makedirs(pasta, exist_ok=True)
+        if shutil.disk_usage(pasta).free < ZIP_MAX_BYTES + ZIP_FOLGA_DISCO_BYTES:
+            logger.warning("Pacote ZIP recusado: disco sem folga")
+            raise PacoteOcupado()
+
+        descritor, caminho = tempfile.mkstemp(dir=pasta, prefix="pacote-", suffix=".zip")
+        os.close(descritor)
+        incluidas, ausentes = _montar_zip(ciclo, caminho, pasta)
+    except BaseException:
+        _apagar(caminho)
+        raise
+    finally:
+        _vaga_pacote.release()
+
+    # Regra 9: so contagens, tamanho e tempo; nunca titulo, valor ou nome.
+    logger.info(
+        "Pacote ZIP montado: %d nota(s), %d faltando, %d bytes, %.1f s",
+        incluidas,
+        ausentes,
+        os.path.getsize(caminho),
+        time.monotonic() - inicio,
+    )
+    return caminho

@@ -21,7 +21,7 @@ import pytest
 from PIL import Image
 
 import models
-from services import limite_ia, ocr_service, storage_service
+from services import ocr_service, storage_service
 
 from test_core_api import (
     USER_A,
@@ -171,16 +171,12 @@ def test_extrair_com_imagem_acima_do_teto_devolve_a_vaga_do_dia(
     monkeypatch.setattr(ocr_service, "_client", object())
     client = ambiente.como(USER_A)
 
-    limite_ia._contadores.clear()
-    try:
-        for _ in range(2):
-            resposta = _post_extrair(client, _png(200, 200))
-            assert resposta.status_code == 422
-            assert resposta.json()["error"] == (
-                "Imagem grande demais; tire outra foto ou anexe um PDF"
-            )
-    finally:
-        limite_ia._contadores.clear()
+    for _ in range(2):
+        resposta = _post_extrair(client, _png(200, 200))
+        assert resposta.status_code == 422
+        assert resposta.json()["error"] == (
+            "Imagem grande demais; tire outra foto ou anexe um PDF"
+        )
 
 
 def test_imagem_acima_do_teto_de_pixels_da_422(ambiente, monkeypatch):

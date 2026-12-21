@@ -4,14 +4,18 @@
 `moeda_original`, `valor_original` e `cotacao` (reais por 1 unidade), os três
 juntos; `valor` continua em reais, tem de bater com `valor_original × cotacao`
 (ROUND_HALF_UP, tolerância de R$ 0,01) e é o único que soma nos totais. No
-PUT, chave ausente mantém o gravado (o app atual não manda os campos) e `null`
-limpa.
+PUT, qualquer chave presente regrava e `null` limpa; sem nenhuma (o app
+antigo não manda os campos), o gravado fica só se o valor ainda bater com a
+conversão.
 
 Mesmo padrão de `test_titulo_gasto.py`: SQLite em `tmp_path`,
 `app.dependency_overrides` para `get_db` e `get_current_user_id`.
 """
 
+import csv
 import importlib
+import io
+import logging
 import sys
 from decimal import Decimal
 
@@ -30,6 +34,7 @@ def client(monkeypatch, tmp_path):
         "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
     )
     monkeypatch.delenv("OPEN_FINANCE_ENABLED", raising=False)
+    monkeypatch.delenv("BILLING_ENFORCEMENT", raising=False)
     sys.modules.pop("main", None)
     app = importlib.import_module("main").app
 
@@ -339,7 +344,7 @@ def _gasto_em_euro(client):
 def test_put_gasto_sem_as_chaves_mantem_a_cotacao(client):
     ciclo, _, gasto = _gasto_em_euro(client)
 
-    # O app atual não conhece os campos: manda só título, valor e categoria.
+    # O app antigo não conhece os campos: manda só título, valor e categoria.
     resposta = client.put(
         f"/gastos/{gasto['id']}",
         json={"titulo": "Jantar no Chiado", "valor": "122.47",
@@ -353,6 +358,65 @@ def test_put_gasto_sem_as_chaves_mantem_a_cotacao(client):
     assert editado["valor_original"] == 20.0
     assert editado["cotacao"] == "6.123456"
     assert client.get(f"/ciclos/{ciclo['id']}").json()["gasto_total"] == 122.47
+
+
+def test_put_gasto_sem_as_chaves_com_valor_dentro_da_tolerancia_mantem_os_tres(client):
+    _, _, gasto = _gasto_em_euro(client)
+
+    # 20,00 € × 6,123456 = 122,47; a tolerância aceita um centavo.
+    resposta = client.put(
+        f"/gastos/{gasto['id']}",
+        json={"titulo": "Jantar", "valor": "122.48",
+              "categoria": "ALIMENTACAO"},
+    )
+
+    assert resposta.status_code == 200, resposta.text
+    editado = resposta.json()
+    assert editado["valor"] == 122.48
+    assert editado["moeda_original"] == "EUR"
+    assert editado["valor_original"] == 20.0
+    assert editado["cotacao"] == "6.123456"
+
+
+def test_put_gasto_sem_as_chaves_com_valor_fora_da_tolerancia_limpa_os_tres(
+    client, caplog
+):
+    ciclo, _, gasto = _gasto_em_euro(client)
+
+    # O app antigo edita o valor em reais sem conhecer a cotação. Como 130,00
+    # não bate com 20,00 € × 6,123456, o gasto passa a ser só em reais.
+    with caplog.at_level(logging.INFO, logger="services.gasto_service"):
+        resposta = client.put(
+            f"/gastos/{gasto['id']}",
+            json={"titulo": "Jantar em reais", "valor": "130.00",
+                  "categoria": "ALIMENTACAO"},
+        )
+
+    assert resposta.status_code == 200, resposta.text
+    editado = resposta.json()
+    assert editado["valor"] == 130.0
+    assert editado["moeda_original"] is None
+    assert editado["valor_original"] is None
+    assert editado["cotacao"] is None
+    assert client.get(f"/ciclos/{ciclo['id']}").json()["gasto_total"] == 130.0
+
+    registros = [r for r in caplog.records if r.name == "services.gasto_service"]
+    assert len(registros) == 1
+    texto_log = registros[0].getMessage()
+    assert str(gasto["id"]) in texto_log
+    for vazado in ("EUR", "20.00", "6.123456", "122.47", "130.00"):
+        assert vazado not in texto_log
+
+    resposta_csv = client.get(
+        f"/ciclos/{ciclo['id']}/export", params={"formato": "csv"}
+    )
+
+    assert resposta_csv.status_code == 200, resposta_csv.text
+    texto = resposta_csv.content.decode("utf-8-sig")
+    linhas = list(csv.reader(io.StringIO(texto), delimiter=";"))
+    linha = next(l for l in linhas if len(l) > 2 and l[2] == "Jantar em reais")
+    assert linha[4] == "130,00"
+    assert linha[-3:] == ["", "", ""]
 
 
 def test_put_gasto_com_null_limpa_a_cotacao(client):

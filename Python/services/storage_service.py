@@ -4,6 +4,7 @@ import threading
 import uuid
 from collections.abc import Iterable
 from io import BytesIO
+from typing import BinaryIO
 
 import boto3
 from botocore.config import Config
@@ -340,6 +341,65 @@ def _baixar(key: str) -> bytes | None:
         return resposta["Body"].read()
     except Exception:
         return None
+
+
+# Bloco de leitura do `baixar_original`: so isto da nota fica na memoria.
+TAMANHO_BLOCO_DOWNLOAD = 1024 * 1024
+
+
+class LimiteExcedido(Exception):
+    """O original passou do `limite_bytes` pedido em `baixar_original`."""
+
+
+def baixar_original(key: str | None, destino: BinaryIO, limite_bytes: int | None = None) -> int | None:
+    """Copia o comprovante original do bucket para `destino`, em blocos.
+
+    `destino` e um arquivo binario aberto para escrita; a nota nunca e
+    carregada inteira na memoria (so um bloco de `TAMANHO_BLOCO_DOWNLOAD`).
+    Devolve quantos bytes escreveu, ou `None` se a nota nao existe ou o
+    download falhou — nesse caso o que ja foi escrito em `destino` deve ser
+    descartado por quem chamou. Passou de `limite_bytes` (pelo tamanho
+    declarado ou pelo que chegou): `LimiteExcedido`.
+
+    O log nunca leva a key (tem o id do usuario e do gasto).
+    """
+    if not key or not _client:
+        return None
+
+    try:
+        resposta = _client.get_object(Bucket=S3_BUCKET, Key=key)
+    except Exception as erro:
+        logger.warning("Comprovante original indisponivel: %s", type(erro).__name__)
+        return None
+
+    corpo = resposta["Body"]
+    escritos = 0
+    try:
+        declarado = resposta.get("ContentLength")
+        if limite_bytes is not None and declarado is not None and declarado > limite_bytes:
+            raise LimiteExcedido()
+
+        while True:
+            try:
+                bloco = corpo.read(TAMANHO_BLOCO_DOWNLOAD)
+            except Exception as erro:
+                # Falha do bucket/rede no meio: a nota fica de fora. Erro ao
+                # escrever no `destino` (disco cheio) nao cai aqui: sobe.
+                logger.warning("Falha ao baixar comprovante original: %s", type(erro).__name__)
+                return None
+            if not bloco:
+                break
+            escritos += len(bloco)
+            if limite_bytes is not None and escritos > limite_bytes:
+                raise LimiteExcedido()
+            destino.write(bloco)
+    finally:
+        try:
+            corpo.close()
+        except Exception:
+            pass
+
+    return escritos
 
 
 def carregar_thumb(key: str | None) -> bytes | None:

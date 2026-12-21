@@ -19,6 +19,25 @@ TOLERANCIA_CONVERSAO = Decimal("0.01")
 CAMPOS_MOEDA = ("moeda_original", "valor_original", "cotacao")
 
 
+def valor_bate_conversao(
+    valor: Decimal,
+    valor_original: Decimal | None,
+    cotacao: Decimal | None,
+) -> bool:
+    """Se `valor` em reais bate com `valor_original × cotacao`.
+
+    Mesma conta exigida do corpo do gasto: conversão com 2 casas,
+    `ROUND_HALF_UP` e tolerância de um centavo. Sem os dois fatores não há
+    como conferir, então não bate.
+    """
+    if valor_original is None or cotacao is None:
+        return False
+    convertido = (valor_original * cotacao).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return abs(valor - convertido) <= TOLERANCIA_CONVERSAO
+
+
 class GastoRequest(BaseModel):
     client_id: Optional[str] = Field(default=None, max_length=50)
     titulo: str = Field(..., min_length=1, max_length=100)
@@ -27,8 +46,9 @@ class GastoRequest(BaseModel):
     dia_id: Optional[int] = Field(default=None, gt=0)
     # Gasto lançado em moeda estrangeira: a moeda, o valor nela e a cotação
     # usada (reais por 1 unidade). Os três juntos ou nenhum. `valor` continua
-    # em reais e é o que soma nos totais. No PUT, chave ausente mantém o que
-    # está gravado e `null` limpa (ver `gasto_service.atualizar_gasto`).
+    # em reais e é o que soma nos totais. No PUT, chave presente regrava e
+    # `null` limpa; sem nenhuma, o gravado só fica se ainda bater com o valor
+    # (ver `gasto_service.atualizar_gasto`).
     moeda_original: Optional[str] = None
     valor_original: Optional[Decimal] = Field(
         default=None, gt=0, max_digits=12, decimal_places=2
@@ -72,10 +92,7 @@ class GastoRequest(BaseModel):
             )
         if self.moeda_original == MOEDA_PADRAO:
             raise ValueError("moeda_original não pode ser BRL")
-        convertido = (self.valor_original * self.cotacao).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        if abs(self.valor - convertido) > TOLERANCIA_CONVERSAO:
+        if not valor_bate_conversao(self.valor, self.valor_original, self.cotacao):
             raise ValueError(
                 "valor não bate com valor_original × cotacao"
             )
