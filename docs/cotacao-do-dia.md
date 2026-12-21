@@ -103,4 +103,5 @@ saem com 6 casas sem virar zero: em 17/12/2026, PYG `0.000918` e JPY
 `Python/tests/test_cotacao_do_dia.py`, com o Banco Central trocado por um
 falso (sem rede). A amostra `Python/tests/fechamento_20261217.csv` é o
 arquivo real de 17/12/2026; os outros dias dos testes são ela com a data
-trocada.
+trocada. `Python/tests/test_cotacao.py` guarda o contrato legado que os
+apps publicados já leem.
