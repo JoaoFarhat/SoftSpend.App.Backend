@@ -10,7 +10,7 @@ Não muda nenhuma rota, status ou corpo de resposta: os apps que estão nas loja
 | --- | --- | --- |
 | `services/ocr_service.py` | `POST /gastos/extrair`: reduz a imagem a 1280 px, JPEG 80, manda ao Gemini com `response_schema=GastoExtraido` (`titulo`, `valor`, `categoria`), `temperature=0`, 256 tokens de saída, timeout 12 s, 2 tentativas. Tem `aquecer()`, o retry de "thinking" e `SemRespostaGemini` | cliente, `gerar_conteudo`, `_montar_config`, `_thinking_minimo`, `aquecer` |
 | `services/fatura_ia_service.py` | `POST /api/faturas/ler` (só PDF): manda o PDF nativo, `response_schema=FaturaExtraida`, 16.384 tokens de saída, timeout 60 s. Corta com `MAX_TOKENS` → 422 "envie em OFX ou CSV". `_converter` e a validação (`montar_fatura_lida`) tratam a saída como não confiável | cliente, `_montar_config`, `_cortou_por_tokens`, `usage_metadata` do log |
-| `services/limite_ia.py` | Teto diário por usuário e tipo, em memória: comprovante 60, fatura 10. `contar` antes da chamada; `devolver` quando a IA não respondeu | **não muda de lógica**; só os padrões (§4) e o texto "Gemini" |
+| `services/limite_ia.py` | Teto diário por usuário e tipo, persistido em `uso_ia`: comprovante 60, fatura 10. `contar` antes da chamada; `devolver` quando a IA não respondeu | **não muda de lógica**; só os padrões (§4) e o texto "Gemini" |
 | `controllers/gasto_controller.py`, `fatura_controller.py` | Traduzem `SemRespostaGemini`/`ErroFaturaSemResposta` em HTTP e devolvem a vaga | só o nome da exceção |
 
 O que continua igual: pré-processamento da imagem, `GastoExtraido`/`FaturaExtraida`, `_converter`, validação, `soma_confere`, assinatura (`exigir_assinatura`), consentimento no app, teto diário, `S3_*`.
@@ -49,7 +49,7 @@ Câmbio R$ 5,50 por US$ 1. Imagem de 1280×960 ≈ 1.640 tokens; prompt ≈ 450;
   - fatura em PDF: o mesmo `503` de hoje; OFX e CSV seguem funcionando;
   - log de erro **uma vez por hora** (não a cada pedido) dizendo só "Claude sem resposta: sem crédito" (nunca a chave, nunca o conteúdo).
 - **Sem recarga automática** (ação do usuário no Console): é ela que impede gasto além dos US$ 100. Alerta de uso no Console em 50% e 80%.
-- **Fica para depois (não bloqueia a v1):** orçamento mensal global no servidor (`IA_ORCAMENTO_MENSAL_USD`, somando os tokens do `usage`), que só faz sentido junto da tabela `uso_ia` persistente (tarefa já na fila) — o contador em memória zera a cada deploy.
+- **Fica para depois (não bloqueia a v1):** orçamento mensal global no servidor (`IA_ORCAMENTO_MENSAL_USD`, somando os tokens do `usage`). A tabela `uso_ia` persistente já existe; falta decidir e implementar o orçamento em dinheiro.
 
 ## 5. Variáveis
 
@@ -106,7 +106,7 @@ Meta para publicar: **valor exato ≥ 95%** e **categoria ≥ 85%** nos comprova
 2. Troca no servidor (Devin, §tarefa 1). Quando entrar, `GEMINI_*` deixa de valer; a EC2 precisa da `ANTHROPIC_API_KEY` **antes** do merge (senão a leitura por IA fica desligada até a chave entrar).
 3. Medição (Claude) com as notas reais.
 4. Textos: site, iOS, Android, docs — podem andar em paralelo à 2; o site só vai ao ar junto com o servidor.
-5. As tarefas já na fila "teto diário persistente" e "serviço único de leitura por IA" continuam valendo; onde dizem "Gemini", leia "Claude". A troca deve entrar **antes** delas (mexem nos mesmos arquivos).
+5. O "teto diário persistente" já entrou com a tabela `uso_ia`; a tarefa "serviço único de leitura por IA" continua valendo. Onde dizem "Gemini", leia "Claude".
 
 ## 9. Fora desta versão
 
