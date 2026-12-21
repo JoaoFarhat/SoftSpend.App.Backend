@@ -153,7 +153,7 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
   **Lança** `FalhaEnvioEmail`: a rota devolve a vaga e responde `503
   email_send_failed`.
 - `services/limite_email.py` (molde do `limite_ia.py`, tabela `uso_email`):
-  `EMAIL_RELATORIO_LIMITE_DIARIO` (10, por conta) e
+  `EMAIL_RELATORIO_LIMITE_DIARIO` (5, por conta) e
   `EMAIL_RELATORIO_LIMITE_GERAL` (200, servidor), `0` desliga; `429
   daily_email_limit` / `global_email_limit`. Conta travada antes do
   `geral`; recusa do `geral` desfaz as duas. Excluir a conta apaga as
@@ -773,7 +773,7 @@ E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 | `SES_REGION` | `us-east-1` | Região do SES |
 | `SES_ACCESS_KEY_ID` / `SES_SECRET_ACCESS_KEY` | — | Opcionais; sem elas vale a cadeia padrão do boto3 (role da EC2) |
 | `EMAIL_RELATORIO_ENABLED` | `false` | Só `true` liga o relatório por e-mail (`docs/relatorio-por-email.md`); a role precisa de `ses:SendRawEmail` |
-| `EMAIL_RELATORIO_LIMITE_DIARIO` / `EMAIL_RELATORIO_LIMITE_GERAL` | `10` / `200` | Envios por conta e do servidor por dia UTC; `0` desliga |
+| `EMAIL_RELATORIO_LIMITE_DIARIO` / `EMAIL_RELATORIO_LIMITE_GERAL` | `5` / `200` | Envios por conta e do servidor por dia UTC; `0` desliga |
 
 ## TLS/HTTPS
 

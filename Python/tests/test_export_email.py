@@ -378,11 +378,11 @@ def test_campo_extra_e_formato_zip_dao_422(ambiente):
 # ---------------------------------------------------------------------------
 
 
-def test_decimo_primeiro_envio_do_dia_da_429_e_falha_do_ses_devolve_a_vaga(ambiente):
+def test_sexto_envio_do_dia_da_429_e_falha_do_ses_devolve_a_vaga(ambiente):
     ciclo_id = ambiente.viagem()
     client = ambiente.como(USER_A)
 
-    # A falha do SES não gasta vaga: ainda cabem 10 envios depois dela.
+    # A falha do SES não gasta vaga: ainda cabem 5 envios depois dela.
     ambiente.ses.erros.append(
         ClientError({"Error": {"Code": "Throttling", "Message": "x"}}, "SendEmail")
     )
@@ -391,15 +391,15 @@ def test_decimo_primeiro_envio_do_dia_da_429_e_falha_do_ses_devolve_a_vaga(ambie
     assert ambiente.uso(USER_A) == 0
     assert ambiente.uso("geral") == 0
 
-    for _ in range(10):
+    for _ in range(5):
         assert _enviar(client, ciclo_id).status_code == 204
 
     resposta = _enviar(client, ciclo_id)
     assert resposta.status_code == 429
     assert resposta.json()["error"] == "daily_email_limit"
-    assert len(ambiente.ses.envios) == 10
-    assert ambiente.uso(USER_A) == 10
-    assert ambiente.uso("geral") == 10
+    assert len(ambiente.ses.envios) == 5
+    assert ambiente.uso(USER_A) == 5
+    assert ambiente.uso("geral") == 5
 
 
 def test_teto_geral_da_429_sem_gastar_a_vaga_da_conta(ambiente, monkeypatch):
