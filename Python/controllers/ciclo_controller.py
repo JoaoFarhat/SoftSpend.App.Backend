@@ -8,10 +8,9 @@ from dependencies import exigir_assinatura, get_current_user_id
 from dtos.ciclo import CicloResponse, CicloRequest
 from services import ciclo_service, export_service
 from limiter import limiter
+from controllers.paginacao import HEADER_PROXIMO_ANTES_DE
 
 router = APIRouter()
-
-HEADER_PROXIMO_ANTES_DE = "X-Proximo-Antes-De"
 
 
 @router.post("/ciclos", response_model=CicloResponse)
