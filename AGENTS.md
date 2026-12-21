@@ -118,8 +118,11 @@ Cadeia de migrations:
 - `GastoRequest`: `moeda_original`, `valor_original` e `cotacao` juntos ou
   nenhum; `moeda_original` nunca "BRL"; `valor` tem de bater com
   `valor_original × cotacao` (2 casas, `ROUND_HALF_UP`, tolerância R$ 0,01).
-  Senão 422. No `PUT`, nenhuma das três chaves mantém o gravado (o app antigo
-  não as manda); qualquer uma presente regrava as três (`null` limpa).
+  Senão 422. No `PUT`, qualquer uma das três chaves presente regrava as três
+  (`null` limpa). Sem nenhuma (o app antigo não as manda), o gravado fica só
+  se o `valor` novo ainda bater com `valor_original × cotacao` pela mesma
+  regra; se não bater, o servidor limpa os três — o gasto passa a ser em
+  reais — e loga só o id do gasto.
 - `valor` segue em reais e é o único que soma em saldo, `gasto_total`,
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
