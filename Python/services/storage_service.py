@@ -78,15 +78,26 @@ EXTENSOES_POR_CONTENT_TYPE = {
     "application/pdf": "pdf",
 }
 
+
+def _config_s3() -> Config:
+    return Config(
+        signature_version="s3v4",
+        # O export baixa varias miniaturas em paralelo; com o default de 10 as
+        # threads competiriam pelo pool e o paralelismo se perderia.
+        max_pool_connections=16,
+        connect_timeout=5,
+        read_timeout=30,
+        retries={"max_attempts": 3, "mode": "standard"},
+    )
+
+
 _client = (
     boto3.client(
         "s3",
         region_name=S3_REGION,
         aws_access_key_id=os.getenv("S3_ACCESS_KEY_ID"),
         aws_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY"),
-        # O export baixa varias miniaturas em paralelo; com o default de 10 as
-        # threads competiriam pelo pool e o paralelismo se perderia.
-        config=Config(signature_version="s3v4", max_pool_connections=16),
+        config=_config_s3(),
     )
     if S3_BUCKET
     else None
