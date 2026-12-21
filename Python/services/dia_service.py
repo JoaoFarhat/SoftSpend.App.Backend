@@ -7,6 +7,7 @@ from typing import List
 import models
 from dtos.dia import DiaRequest
 from repositories import dia_repository, ciclo_repository, gasto_repository
+from services import acesso_ciclo
 from services.dia_calendario import dia_de_calendario
 
 
@@ -42,6 +43,8 @@ def criar_dia(db: Session, ciclo_id: int, dia: DiaRequest, user_id: str):
     # e uma edição concorrente só ajusta os dias com UPDATE relativo — sem a
     # trava, um dia criado no mesmo instante ficaria com a diária antiga e
     # fora do ajuste.
+    # Dias são da viagem: só o dono cria (convidado 403, antes da trava).
+    acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
     ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
     )
@@ -83,6 +86,7 @@ def criar_dia(db: Session, ciclo_id: int, dia: DiaRequest, user_id: str):
 def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id: str):
     # Mesma trava do `criar_dia`: a `diaria` lida aqui é o saldo dos dias
     # novos e precisa estar serializada com a edição do ciclo.
+    acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
     ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
     )
@@ -141,21 +145,32 @@ def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id:
             return lidos
 
 
-def travar_dia_do_usuario(db: Session, dia_id: int, user_id: str) -> models.Dia:
-    """Trava ciclo → dia, na ordem do servidor; 404 se o dia não é do usuário.
+def travar_dia_do_usuario(
+    db: Session, dia_id: int, user_id: str, so_dono: bool = False
+) -> models.Dia:
+    """Trava ciclo → dia, na ordem do servidor; 404 se a conta não tem acesso.
 
-    Lê o dia sem trava só para saber o ciclo e o dono, trava o ciclo e então
-    o dia (ver `dia_repository.find_dia`). Se o dia sumiu entre as duas
-    leituras (outro pedido o apagou), responde 404.
+    Lê o dia sem trava só para saber o ciclo, confere o papel
+    (`acesso_ciclo`; com `so_dono`, convidado recebe 403), trava o ciclo e
+    então o dia (ver `dia_repository.find_dia`). Se o dia sumiu entre as duas
+    leituras (outro pedido o apagou), ou o acesso caiu antes da trava, 404.
     """
     dia = dia_repository.find_dia(db, dia_id)
 
-    if not dia or dia.ciclo.id_usuario != user_id:
+    if not dia:
         raise HTTPException(status_code=404, detail="Dia não encontrado")
 
-    ciclo_repository.get_user_ciclo_by_id(
+    if so_dono:
+        acesso_ciclo.exigir_dono(db, dia.ciclo_id, user_id, "Dia não encontrado")
+    else:
+        acesso_ciclo.exigir_acesso(db, dia.ciclo_id, user_id, "Dia não encontrado")
+
+    ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, dia.ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
     )
+    if not ciclo:
+        raise HTTPException(status_code=404, detail="Dia não encontrado")
+
     dia = dia_repository.find_dia(db, dia_id, para_atualizar=True)
 
     if not dia:
@@ -168,7 +183,8 @@ def remover_dia(db: Session, dia_id: int, user_id: str):
     # Trava o ciclo e o dia: dois DELETE ao mesmo tempo (o app repete quando
     # perde a resposta) descontariam o total da viagem duas vezes; com a trava
     # o segundo espera e, com o dia já apagado, recebe 404.
-    dia = travar_dia_do_usuario(db, dia_id, user_id)
+    # Apagar dia é só do dono (convidado 403).
+    dia = travar_dia_do_usuario(db, dia_id, user_id, so_dono=True)
 
     # Soma e apaga a partir da tabela, com bloqueio, e não de `dia.gastos`: um
     # gasto gravado por outro pedido depois da foto da transação ficaria fora

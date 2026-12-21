@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from dtos.ciclo import CicloResponse, CicloRequest
 from dtos.tipos import MOEDA_PADRAO
 from repositories import ciclo_repository
-from services import assinatura_service
+from services import acesso_ciclo, assinatura_service
 from fastapi import HTTPException
 
 
@@ -72,10 +72,13 @@ def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, sk
 
 
 def get_user_ciclo_by_id(db: Session, ciclo_id: int, user_id: str):
+    # Dono ou convidado (leitura e export).
     return ciclo_repository.get_user_ciclo_by_id(db, ciclo_id, user_id)
 
 
 def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloRequest):
+    # Verba e diária são da viagem: convidado 403 antes de travar a linha.
+    acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
     ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, ciclo_id, user_id, para_atualizar=True
     )
@@ -88,6 +91,8 @@ def delete_ciclo(db: Session, ciclo_id: int, user_id: str):
     # Trava o ciclo antes da cascata do ORM (que apaga gastos e depois dias):
     # mesma ordem do resto do servidor (ciclo → dia(s) → gasto), então não
     # cruza com um `DELETE /dias` ou um gasto lançado ao mesmo tempo.
+    # Só o dono apaga; a cascata do banco leva os participantes junto.
+    acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
     ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, ciclo_id, user_id, para_atualizar=True
     )

@@ -22,6 +22,17 @@ class Gasto(Base):
     # Quem pagou: PROPRIO (entra no "a reembolsar"), EMPRESA ou
     # ADIANTAMENTO; vazio é "não informado". Migration f7a9c3e1b5d4.
     pago_por = Column(String(12), nullable=True)
+    # Quem lançou (viagem compartilhada). Vazio = gasto de antes da coluna,
+    # vale como do dono da viagem. A conta apagada vira NULL (`SET NULL` no
+    # banco) e o gasto fica na viagem. Migration f4b8d2a6c0e3.
+    criado_por = Column(
+        String(36),
+        ForeignKey(
+            "users.id", ondelete="SET NULL", name="fk_gastos_dia_criado_por"
+        ),
+        nullable=True,
+        index=True,
+    )
 
     dia = relationship("Dia", back_populates="gastos")
     open_finance_match = relationship(
