@@ -183,8 +183,9 @@ Greenwich — por isso:
 
 ## Viagem compartilhada (servidor)
 
-Spec: `docs/viagem-compartilhada.md` (base: regras 1 a 4, 10 e 11). Ainda
-sem rota de convite — fora dos testes, ninguém vira participante.
+Spec: `docs/viagem-compartilhada.md` (base: regras 1 a 4, 10 e 11;
+conciliação: regra 9). Ainda sem rota de convite — fora dos testes, ninguém
+vira participante.
 
 - `services/acesso_ciclo.py` é o **único** lugar que decide o papel numa
   viagem: `papel(db, ciclo_id, user_id)` → `dono` (`ciclos.id_usuario`),
@@ -198,12 +199,12 @@ sem rota de convite — fora dos testes, ninguém vira participante.
   e tira nota, exporta. Só o dono: `PUT`/`DELETE /ciclos/{id}`, criar dias
   (um e lote) e `DELETE /dias/{id}`. Terceira conta: 404 em tudo.
 - Fora da função, de propósito: o resumo (`GET /usuario/ciclos/resumo`) e a
-  deduplicação de viagem por `client_id` seguem só nas viagens próprias; a
-  prévia da fatura com `ciclo_id` e a conciliação em lote seguem só do dono
-  até a regra 9.
-- `criar_gasto` grava `gastos_dia.criado_por`; o `gasto_service` concilia
-  com quem lançou (vazio = dono), não com quem editou. Nota do convidado vai
-  para `comprovantes/<dono>/`.
+  deduplicação de viagem por `client_id` seguem só nas viagens próprias.
+- `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
+  (vazio = dono), não quem editou — no gasto, na prévia da fatura e na volta
+  em lote. A prévia com `ciclo_id` aceita convidado e olha só os gastos dele;
+  confirmar e apagar vínculo seguem só do dono da transação. Nota do
+  convidado vai para `comprovantes/<dono>/`.
 - Participante apagado perde o acesso no pedido seguinte; conta do convidado
   apagada deixa os gastos com `criado_por` vazio; dono apagando a viagem ou a
   conta apaga tudo (cascata do banco — nos testes, `PRAGMA foreign_keys=ON`).
@@ -419,8 +420,9 @@ Somente contas `type=CREDIT` e `subtype=CREDIT_CARD` são importadas. Transaçõ
 são buscadas por `GET /v2/transactions` e vinculadas à fatura por
 `creditCardMetadata.billId` quando o Pluggy envia esse campo. Após a
 importação, `services/open_finance_reconciliation_service.py` compara gastos
-ainda não vinculados com transações do mesmo usuário usando valor exato,
-janela de data e similaridade textual. Na volta em lote, `conciliar_usuario`
+ainda não vinculados lançados pela mesma conta (`criado_por`, vazio = dono da
+viagem) com transações do mesmo usuário usando valor exato, janela de data e
+similaridade textual. Na volta em lote, `conciliar_usuario`
 lê as transações sem vínculo uma única vez e as indexa em memória por valor e
 dia; a criação/edição de um gasto individual segue consultando só a janela no
 banco. `GastoResponse` expõe
@@ -451,13 +453,14 @@ nem de `PLUGGY_*`:
   crédito ou com o Claude fora do ar só o PDF dá `503` — OFX e CSV
   funcionam). O log leva só tamanho, tempo, nº de compras e tokens de
   entrada/saída — nunca descrição, valor ou senha. Com `ciclo_id`
-  (ciclo de outro usuário: `404`), `services/fatura_service.marcar_previa`
-  preenche `dentro_da_viagem` (data entre o primeiro e o último dia do
-  ciclo), `dia_id` e `match` — a mesma `_pontuacao` da conciliação real,
-  com atribuição gulosa pela maior pontuação (um gasto casa com uma compra
-  só e vice-versa; `>= 80` sem empate `AUTO_MATCHED`, `65+` ou empate
-  `REVIEW`) sobre os gastos do ciclo ainda sem vínculo. Estorno e encargo
-  nunca casam.
+  (sem acesso à viagem: `404`; convidado aceito),
+  `services/fatura_service.marcar_previa` preenche `dentro_da_viagem`
+  (data entre o primeiro e o último dia do ciclo), `dia_id` e `match` — a
+  mesma `_pontuacao` da conciliação real, com atribuição gulosa pela maior
+  pontuação (um gasto casa com uma compra só e vice-versa; `>= 80` sem
+  empate `AUTO_MATCHED`, `65+` ou empate `REVIEW`) sobre os gastos do ciclo
+  ainda sem vínculo lançados pela mesma conta (`criado_por`, vazio = dono).
+  Estorno e encargo nunca casam.
 - `POST /api/faturas` recebe a `FaturaLida` da prévia já sem as compras
   descartadas, grava tudo de forma idempotente e roda `conciliar_usuario`.
   `services/fatura_service.py` acha ou cria o cartão por (usuário, emissor,

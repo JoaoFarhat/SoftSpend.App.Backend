@@ -68,15 +68,13 @@ async def ler_fatura(
             # A viagem é conferida antes de ler o arquivo e chamar a IA:
             # um ciclo apagado em outro aparelho (ou de outro usuário)
             # termina em 404 sem gastar a leitura diária nem a chamada ao
-            # Claude. O `marcar_previa` repete a checagem ao marcar a prévia.
-            # Por enquanto só o dono (o `marcar_previa` olha `id_usuario`):
-            # a prévia do convidado vem com a conciliação por quem lançou
-            # (regra 9 de `docs/viagem-compartilhada.md`). Convidado aqui
-            # recebe o mesmo 404 de antes, sem gastar a leitura.
+            # Claude. Dono e convidado podem pedir a prévia; o
+            # `marcar_previa` repete a checagem e olha só os gastos lançados
+            # pela mesma conta.
             papel = await run_in_threadpool(
                 acesso_ciclo.papel, db, ciclo_id, user_id
             )
-            if papel != acesso_ciclo.DONO:
+            if papel is None:
                 raise HTTPException(status_code=404, detail="Ciclo não encontrado")
         tipo, conteudo = await fatura_arquivo_service.ler_upload(arquivo)
 

@@ -15,6 +15,7 @@ import importlib
 import importlib.util
 import sys
 from contextlib import contextmanager
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -203,6 +204,59 @@ def _gasto_no_banco(ambiente, gasto_id):
         return s.get(models.Gasto, gasto_id)
 
 
+def _ler_previa_csv(client, ciclo_id, valor):
+    csv = f"Data;Descrição;Valor\n01/11/2026;Almoço;{valor}\n"
+    return client.post(
+        "/api/faturas/ler",
+        files={"arquivo": ("fatura.csv", csv.encode("utf-8"), "text/csv")},
+        data={"ciclo_id": str(ciclo_id)},
+    )
+
+
+def _transacao_fatura(ambiente, user_id, transaction_id, valor):
+    import models
+
+    with ambiente.sessao() as s:
+        cartao = models.CreditCardAccount(
+            user_id=user_id,
+            origem="FATURA",
+            account_id=f"cartao:{transaction_id}",
+        )
+        s.add(cartao)
+        s.flush()
+        transacao = models.CreditCardTransaction(
+            cartao_id=cartao.id,
+            user_id=user_id,
+            transaction_id=transaction_id,
+            description="Almoço",
+            merchant_name="Almoço",
+            amount=Decimal(str(valor)),
+            date=datetime.combine(
+                date(2026, 11, 1), time.min, tzinfo=timezone.utc
+            ),
+            type="DEBIT",
+        )
+        s.add(transacao)
+        s.flush()
+        transacao_id = transacao.id
+        s.commit()
+        return transacao_id
+
+
+def _vinculo(ambiente, gasto_id):
+    import models
+
+    with ambiente.sessao() as s:
+        match = (
+            s.query(models.ExpenseTransactionMatch)
+            .filter_by(gasto_id=gasto_id)
+            .one_or_none()
+        )
+        if match is None:
+            return None
+        return match.id, match.cartao_transacao_id, match.status
+
+
 @pytest.fixture
 def compartilhada(ambiente):
     v = _viagem(ambiente)
@@ -351,6 +405,210 @@ def test_conciliacao_usa_quem_lancou_e_nao_quem_editou(ambiente, compartilhada, 
     ambiente.como(DONO).put(f"/gastos/{proprio}", json=_gasto_payload("x", "11.00"))
 
     assert contas == [(proprio, CONVIDADO), (v["gasto"], DONO), (proprio, CONVIDADO)]
+
+
+# ------------------------------------------------------ conciliação (regra 9)
+
+
+def test_previa_do_dono_nao_casa_com_gasto_do_convidado(ambiente, compartilhada):
+    v = compartilhada
+    convidado = ambiente.como(CONVIDADO)
+    convidado.post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    )
+
+    resposta = _ler_previa_csv(ambiente.como(DONO), v["ciclo"], "20,00")
+
+    assert resposta.status_code == 200, resposta.text
+    compra = resposta.json()["compras"][0]
+    assert compra["dentro_da_viagem"] is True
+    assert compra["dia_id"] == v["d1"]
+    assert compra["match"] is None
+
+
+def test_previa_do_convidado_aceita_e_so_olha_os_gastos_dele(ambiente, compartilhada):
+    v = compartilhada
+    convidado = ambiente.como(CONVIDADO)
+
+    resposta = _ler_previa_csv(convidado, v["ciclo"], "30,00")
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["compras"][0]["match"] is None
+
+    proprio = convidado.post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    ).json()["id"]
+    resposta = _ler_previa_csv(convidado, v["ciclo"], "20,00")
+
+    assert resposta.status_code == 200, resposta.text
+    compra = resposta.json()["compras"][0]
+    assert compra["match"] == {
+        "gasto_id": proprio,
+        "score": 100,
+        "status": "AUTO_MATCHED",
+    }
+    assert (
+        _ler_previa_csv(ambiente.como(ESTRANHO), v["ciclo"], "20,00").status_code
+        == 404
+    )
+
+
+def test_conciliacao_em_lote_do_dono_ignora_gasto_do_convidado(ambiente, compartilhada):
+    from services import open_finance_reconciliation_service
+
+    v = compartilhada
+    proprio = ambiente.como(CONVIDADO).post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    ).json()["id"]
+    _transacao_fatura(ambiente, DONO, "tx-dono-20", "20.00")
+
+    with ambiente.sessao() as s:
+        total = open_finance_reconciliation_service.conciliar_usuario(s, DONO)
+        s.commit()
+
+    assert total == 0
+    assert _vinculo(ambiente, proprio) is None
+    assert _vinculo(ambiente, v["gasto"]) is None
+
+
+def test_conciliacao_em_lote_do_convidado_so_casa_gasto_dele(ambiente, compartilhada):
+    from services import open_finance_reconciliation_service
+
+    v = compartilhada
+    _transacao_fatura(ambiente, CONVIDADO, "tx-convidado-30", "30.00")
+
+    with ambiente.sessao() as s:
+        assert open_finance_reconciliation_service.conciliar_usuario(s, CONVIDADO) == 0
+        s.commit()
+    assert _vinculo(ambiente, v["gasto"]) is None
+
+    proprio = ambiente.como(CONVIDADO).post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    ).json()["id"]
+    transacao20 = _transacao_fatura(ambiente, CONVIDADO, "tx-convidado-20", "20.00")
+
+    with ambiente.sessao() as s:
+        total = open_finance_reconciliation_service.conciliar_usuario(s, CONVIDADO)
+        s.commit()
+
+    assert total == 1
+    match = _vinculo(ambiente, proprio)
+    assert match is not None
+    assert match[1:] == (transacao20, "AUTO_MATCHED")
+
+
+def test_gasto_editado_pelo_outro_concilia_com_quem_lancou(ambiente, compartilhada):
+    v = compartilhada
+    convidado = ambiente.como(CONVIDADO)
+    proprio = convidado.post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    ).json()["id"]
+    tx_dono_30 = _transacao_fatura(ambiente, DONO, "tx-dono-30", "30.00")
+    _transacao_fatura(ambiente, CONVIDADO, "tx-convidado-30", "30.00")
+    _transacao_fatura(ambiente, DONO, "tx-dono-20", "20.00")
+    tx_convidado_20 = _transacao_fatura(ambiente, CONVIDADO, "tx-convidado-20", "20.00")
+
+    resposta = convidado.put(
+        f"/gastos/{v['gasto']}", json=_gasto_payload("edicao", "30.00")
+    )
+    assert resposta.status_code == 200, resposta.text
+    match = _vinculo(ambiente, v["gasto"])
+    assert match is not None
+    assert match[1:] == (tx_dono_30, "AUTO_MATCHED")
+
+    resposta = ambiente.como(DONO).put(
+        f"/gastos/{proprio}", json=_gasto_payload("edicao", "20.00")
+    )
+    assert resposta.status_code == 200, resposta.text
+    match = _vinculo(ambiente, proprio)
+    assert match is not None
+    assert match[1:] == (tx_convidado_20, "AUTO_MATCHED")
+
+
+def test_gasto_antigo_sem_criado_por_concilia_como_do_dono(ambiente, compartilhada):
+    import models
+    from services import open_finance_reconciliation_service
+
+    v = compartilhada
+    with ambiente.sessao() as s:
+        s.get(models.Gasto, v["gasto"]).criado_por = None
+        s.commit()
+
+    resposta = _ler_previa_csv(ambiente.como(DONO), v["ciclo"], "30,00")
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["compras"][0]["match"]["gasto_id"] == v["gasto"]
+
+    tx_dono = _transacao_fatura(ambiente, DONO, "tx-dono-antigo", "30.00")
+    _transacao_fatura(ambiente, CONVIDADO, "tx-convidado-antigo", "30.00")
+    with ambiente.sessao() as s:
+        total = open_finance_reconciliation_service.conciliar_usuario(s, DONO)
+        s.commit()
+
+    assert total == 1
+    match = _vinculo(ambiente, v["gasto"])
+    assert match is not None
+    assert match[1:] == (tx_dono, "AUTO_MATCHED")
+
+
+def test_confirmar_e_apagar_vinculo_e_so_do_dono_da_transacao(ambiente, compartilhada):
+    import models
+
+    v = compartilhada
+    proprio = ambiente.como(CONVIDADO).post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "20.00")
+    ).json()["id"]
+    tx_dono = _transacao_fatura(ambiente, DONO, "tx-match-dono", "30.00")
+    tx_convidado = _transacao_fatura(ambiente, CONVIDADO, "tx-match-convidado", "20.00")
+    with ambiente.sessao() as s:
+        match_dono = models.ExpenseTransactionMatch(
+            gasto_id=v["gasto"],
+            cartao_transacao_id=tx_dono,
+            status="REVIEW",
+            score=70,
+            method="RULES",
+        )
+        match_convidado = models.ExpenseTransactionMatch(
+            gasto_id=proprio,
+            cartao_transacao_id=tx_convidado,
+            status="REVIEW",
+            score=70,
+            method="RULES",
+        )
+        s.add_all([match_dono, match_convidado])
+        s.flush()
+        id_dono = match_dono.id
+        id_convidado = match_convidado.id
+        s.commit()
+
+    assert ambiente.como(CONVIDADO).post(
+        f"/api/faturas/matches/{id_dono}/confirm"
+    ).status_code == 404
+    assert ambiente.como(CONVIDADO).delete(
+        f"/api/faturas/matches/{id_dono}"
+    ).status_code == 404
+    assert ambiente.como(DONO).post(
+        f"/api/faturas/matches/{id_convidado}/confirm"
+    ).status_code == 404
+    assert ambiente.como(DONO).delete(
+        f"/api/faturas/matches/{id_convidado}"
+    ).status_code == 404
+
+    confirmar = ambiente.como(DONO).post(f"/api/faturas/matches/{id_dono}/confirm")
+    assert confirmar.status_code == 200
+    assert confirmar.json()["status"] == "CONFIRMED"
+    assert ambiente.como(DONO).delete(
+        f"/api/faturas/matches/{id_dono}"
+    ).status_code == 200
+    confirmar = ambiente.como(CONVIDADO).post(
+        f"/api/faturas/matches/{id_convidado}/confirm"
+    )
+    assert confirmar.status_code == 200
+    assert confirmar.json()["status"] == "CONFIRMED"
+    assert ambiente.como(CONVIDADO).delete(
+        f"/api/faturas/matches/{id_convidado}"
+    ).status_code == 200
+
+    with ambiente.sessao() as s:
+        assert s.query(models.ExpenseTransactionMatch).count() == 0
 
 
 # ------------------------------------------------ o que só o dono pode fazer

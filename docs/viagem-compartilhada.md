@@ -1,10 +1,10 @@
 # Viagem compartilhada (servidor)
 
 Plano aprovado: nota "SoftSpend Backend — Viagem compartilhada" no Obsidian.
-Este documento cobre a **base** (regras 1 a 4, 10 e 11), entregue em
-21/12/2026. Ainda **não existe rota de convite**: fora dos testes, ninguém vira
-participante. O convite (regras 5 a 8) e a conciliação por quem lançou
-(regra 9) são as próximas tarefas.
+Este documento cobre a **base** (regras 1 a 4, 10 e 11) e a conciliação por
+quem lançou (regra 9), entregues em 21/12/2026. Ainda **não existe rota de
+convite**: fora dos testes, ninguém vira participante. O convite (regras 5 a 8)
+é a próxima tarefa.
 
 ## 1. Papéis
 
@@ -44,11 +44,6 @@ Ficam de fora, de propósito:
   ganhou consulta nem mudou a resposta.
 - A busca de viagem por `client_id` (`find_by_client_id`) e a criação de
   viagem: é a deduplicação do `uix_ciclo_client_id_usuario`, não acesso.
-- `POST /api/faturas/ler` com `ciclo_id` e o `fatura_service.marcar_previa`:
-  seguem só para o dono até a conciliação por quem lançou (regra 9). O
-  convidado recebe o mesmo 404 de antes, sem gastar a leitura diária.
-- `open_finance_repository.listar_gastos_sem_match` (conciliação em lote):
-  regra 9.
 
 ## 3. Banco (migration `f4b8d2a6c0e3`)
 
@@ -85,8 +80,17 @@ aplica; nos testes, só com `PRAGMA foreign_keys=ON`.
   (`docs/pacote-zip.md`).
 - `gasto_service` concilia cada gasto com a conta de **quem lançou**
   (`criado_por`, ou o dono se vazio), não com a de quem editou: o convidado
-  editando o gasto do dono não casa esse gasto com o cartão do convidado. O
-  resto da regra 9 vem na tarefa da conciliação.
+  editando o gasto do dono não casa esse gasto com o cartão do convidado.
+- `open_finance_repository.listar_gastos_sem_match` usa o mesmo critério na
+  conciliação em lote: a fatura do dono não casa com gasto do convidado e a
+  do convidado não casa com gasto do dono.
+- `POST /api/faturas/ler` com `ciclo_id` aceita dono e convidado. O
+  `fatura_service.marcar_previa` também olha só os gastos de quem pediu
+  (`criado_por`, ou o dono se vazio); quem não participa recebe 404 antes da
+  leitura do arquivo.
+- Confirmar e apagar vínculo seguem só para o dono da **transação** (o filtro
+  de `buscar_match`), nas rotas de Open Finance e de fatura. Participar da
+  viagem não dá acesso ao vínculo do cartão de outra pessoa.
 
 ## 6. Travas (regra 11)
 
@@ -108,6 +112,10 @@ banco, `PRAGMA foreign_keys=ON`):
   comprovante, igual a um id inexistente (lista conferida contra as rotas do
   app);
 - participante removido perde o acesso no pedido seguinte (e no meio dele);
+- a prévia aceita o convidado e, tanto nela quanto na conciliação em lote, a
+  fatura de um não casa com o gasto do outro; gasto editado pelo outro
+  concilia com quem lançou; gasto antigo sem `criado_por` concilia como do
+  dono; confirmar e apagar vínculo exigem ser o dono da transação;
 - dois gastos simultâneos, um de cada conta, deixam saldo e total certos;
   convidado trava na ordem viagem → dia → gasto;
 - apagar a conta do convidado mantém os gastos com `criado_por` vazio; a do
