@@ -1,12 +1,12 @@
 """add cotacoes_dia
 
 Revision ID: e5b9d3a7c1f4
-Revises: d3f7b1c5e9a2
+Revises: e5b7c9d1f3a4
 Create Date: 2026-12-18 00:00:00.000000
 
 Fechamento PTAX do Banco Central guardado por dia (`docs/cotacao-do-dia.md`):
 uma linha por (data do boletim, moeda) com a taxa de venda; feriado vira uma
-linha com `moeda = '---'` e `venda` nula. O downgrade so apaga a tabela (e
+linha com `moeda = '---'` e `venda` nula. O downgrade só apaga a tabela (é
 um cache: o servidor baixa de novo o que precisar).
 """
 from typing import Sequence, Union
