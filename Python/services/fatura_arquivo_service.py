@@ -7,6 +7,7 @@ do PDF nunca é gravada ou logada. Os parsers devolvem a estrutura interna
 """
 
 import csv
+import html
 import io
 import logging
 import re
@@ -200,6 +201,11 @@ def _tag(bloco: str, nome: str) -> str | None:
     return achado.group(1).strip() if achado else None
 
 
+def _tag_texto(bloco: str, nome: str) -> str | None:
+    valor = _tag(bloco, nome)
+    return html.unescape(valor) if valor is not None else None
+
+
 def _data_ofx(valor: str | None) -> date | None:
     if not valor:
         return None
@@ -265,7 +271,7 @@ def ler_ofx(texto: str) -> FaturaBruta:
     """
     fatura = FaturaBruta()
 
-    emissor = _tag(texto, "ORG")
+    emissor = _tag_texto(texto, "ORG")
     if emissor:
         fatura.emissor = emissor[:100]
     fatura.fechamento = _data_ofx(_tag(texto, "DTEND"))
@@ -284,9 +290,11 @@ def ler_ofx(texto: str) -> FaturaBruta:
         bloco = bloco.split("</STMTTRN>")[0]
         trntype = (_tag(bloco, "TRNTYPE") or "").upper() or None
         valor = _para_decimal(_tag(bloco, "TRNAMT"))
-        descricao = (_tag(bloco, "MEMO") or _tag(bloco, "NAME") or "").strip()
+        memo = _tag_texto(bloco, "MEMO")
+        nome = _tag_texto(bloco, "NAME")
+        descricao = (memo or nome or "").strip()
         data = _data_ofx(_tag(bloco, "DTPOSTED"))
-        texto_desc = f"{_tag(bloco, 'NAME') or ''} {_tag(bloco, 'MEMO') or ''}"
+        texto_desc = f"{nome or ''} {memo or ''}"
 
         if _RE_PAGAMENTO.search(texto_desc):
             continue
