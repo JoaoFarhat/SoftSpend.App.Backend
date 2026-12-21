@@ -216,6 +216,7 @@ def listar_faturas(db: Session, user_id: str, cartao_id: int):
 def listar_transacoes(db: Session, user_id: str, cartao_id: int):
     return (
         db.query(models.CreditCardTransaction)
+        .options(selectinload(models.CreditCardTransaction.open_finance_match))
         .filter(
             models.CreditCardTransaction.user_id == user_id,
             models.CreditCardTransaction.cartao_id == cartao_id,
@@ -247,6 +248,7 @@ def buscar_fatura(db: Session, user_id: str, fatura_id: int):
 def listar_transacoes_fatura(db: Session, user_id: str, fatura_id: int):
     return (
         db.query(models.CreditCardTransaction)
+        .options(selectinload(models.CreditCardTransaction.open_finance_match))
         .filter(
             models.CreditCardTransaction.user_id == user_id,
             models.CreditCardTransaction.fatura_id == fatura_id,

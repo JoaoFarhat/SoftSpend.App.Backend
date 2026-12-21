@@ -3,6 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
@@ -126,9 +127,10 @@ def gravar_fatura(
     except ErroFatura as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     open_finance_reconciliation_service.conciliar_usuario(db, user_id)
-    fatura.transacoes = open_finance_repository.listar_transacoes_fatura(
+    transacoes = open_finance_repository.listar_transacoes_fatura(
         db, user_id, fatura.id
     )
+    set_committed_value(fatura, "transacoes", transacoes)
     return fatura
 
 
@@ -149,9 +151,10 @@ def conciliar_fatura(
     if fatura is None:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
     open_finance_reconciliation_service.conciliar_usuario(db, user_id)
-    fatura.transacoes = open_finance_repository.listar_transacoes_fatura(
+    transacoes = open_finance_repository.listar_transacoes_fatura(
         db, user_id, fatura.id
     )
+    set_committed_value(fatura, "transacoes", transacoes)
     return fatura
 
 
@@ -178,9 +181,10 @@ def detalhar_fatura_importada(
     fatura = fatura_service.buscar_importada(db, user_id, fatura_id)
     if fatura is None:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    fatura.transacoes = open_finance_repository.listar_transacoes_fatura(
+    transacoes = open_finance_repository.listar_transacoes_fatura(
         db, user_id, fatura.id
     )
+    set_committed_value(fatura, "transacoes", transacoes)
     return fatura
 
 
