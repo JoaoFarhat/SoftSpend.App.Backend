@@ -11,6 +11,8 @@ import importlib
 import io
 import logging
 import sys
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +20,7 @@ from fastapi import UploadFile
 from fastapi.testclient import TestClient
 from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.pdfgen import canvas
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
 from claude_falso import ClienteClaudeFalso, resposta_json
@@ -653,3 +655,124 @@ def test_log_nao_contem_descricao_valor_nem_senha(client, monkeypatch, caplog):
     assert "COMPRA-SECRETA-XYZ" not in caplog.text
     assert "4242.42" not in caplog.text
     assert "senha-ultra-secreta-777" not in caplog.text
+
+
+# ---------------------------------------------------- custo do detalhe
+
+
+def test_detalhe_com_50_compras_vinculadas_faz_no_maximo_3_selects(
+    client, tmp_path
+):
+    """`GET /api/faturas/{id}` não faz um SELECT de vínculo por compra."""
+    from database import Base, get_db
+    import models
+
+    engine = create_engine(f"sqlite:///{tmp_path}/fatura_detalhe_selects.db")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            models.User(
+                id="user-1", nome="A", username="a", email="a@e.com",
+                senha_hash="hash",
+            )
+        )
+        ciclo = models.Ciclo(id_usuario="user-1", titulo="Viagem")
+        dia = models.Dia(
+            ciclo=ciclo,
+            data=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            data_dia=date(2026, 10, 1),
+            saldo=Decimal("5000.00"),
+        )
+        cartao = models.CreditCardAccount(
+            user_id="user-1",
+            origem="FATURA",
+            account_id="fatura:conta-detalhe-selects",
+            name="Cartão importado",
+        )
+        fatura = models.CreditCardBill(
+            cartao=cartao,
+            user_id="user-1",
+            bill_id="fatura:bill-detalhe-selects",
+            due_date=datetime(2026, 10, 20, tzinfo=timezone.utc),
+            closing_date=datetime(2026, 10, 10, tzinfo=timezone.utc),
+            total_amount=Decimal("500.00"),
+            currency_code="BRL",
+        )
+        session.add_all([ciclo, cartao])
+        for indice in range(50):
+            gasto = models.Gasto(
+                dia=dia,
+                titulo=f"Compra {indice}",
+                valor=Decimal("10.00"),
+                categoria="ALIMENTACAO",
+            )
+            transacao = models.CreditCardTransaction(
+                cartao=cartao,
+                fatura=fatura,
+                user_id="user-1",
+                transaction_id=f"fatura:tx-detalhe-{indice}",
+                description=f"COMPRA {indice}",
+                amount=Decimal("10.00"),
+                currency_code="BRL",
+                date=datetime(2026, 10, 1, tzinfo=timezone.utc)
+                + timedelta(minutes=indice),
+                status="POSTED",
+                type="DEBIT",
+            )
+            session.add_all(
+                [
+                    gasto,
+                    transacao,
+                    models.ExpenseTransactionMatch(
+                        gasto=gasto,
+                        transacao=transacao,
+                        status="AUTO_MATCHED",
+                        score=100,
+                        method="RULES",
+                    ),
+                ]
+            )
+        session.flush()
+        fatura_id = fatura.id
+        session.commit()
+
+    def override_db():
+        db = Session(engine)
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    client.app.dependency_overrides[get_db] = override_db
+    try:
+        referencia = client.get(f"/api/faturas/{fatura_id}")
+        assert referencia.status_code == 200, referencia.text
+        assert len(referencia.json()["transacoes"]) == 50
+        assert all(
+            transacao["open_finance_match"] is not None
+            and transacao["open_finance_match"]["provider_transaction_id"]
+            == transacao["transaction_id"]
+            for transacao in referencia.json()["transacoes"]
+        )
+
+        selects = []
+
+        def contar(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(engine, "before_cursor_execute", contar)
+        try:
+            resposta = client.get(f"/api/faturas/{fatura_id}")
+        finally:
+            event.remove(engine, "before_cursor_execute", contar)
+
+        assert resposta.status_code == 200, resposta.text
+        assert resposta.json() == referencia.json()
+        assert len(selects) <= 3, selects
+    finally:
+        engine.dispose()
