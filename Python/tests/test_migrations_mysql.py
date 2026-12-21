@@ -284,6 +284,115 @@ def test_migrations_num_mysql_de_verdade(mysql):
     assert versao == _head_atual()
 
     _pluggy_eventos_com_skip_locked(mysql, config)
+    _viagem_compartilhada(mysql, config)
+    _ciclo_convites(mysql, config)
+
+
+def _ciclo_convites(mysql, config):
+    """a3c5e7b9d1f4: a tabela vai e volta, e as FKs agem no MySQL.
+
+    Apagar a conta de quem usou o código deixa `usado_por` vazio (`SET NULL`,
+    o `usado_em` continua marcando o uso); apagar a viagem leva os convites
+    (`CASCADE`).
+    """
+    command.downgrade(config, "f4b8d2a6c0e3")
+    assert "ciclo_convites" not in inspect(mysql).get_table_names()
+    assert "ciclo_participantes" in inspect(mysql).get_table_names()
+    command.upgrade(config, "head")
+    assert "ciclo_convites" in inspect(mysql).get_table_names()
+
+    with mysql.begin() as conexao:
+        for user_id in ("user-cd", "user-cc"):
+            conexao.execute(
+                text(
+                    "INSERT INTO users (id, nome, username, email, senha_hash) "
+                    "VALUES (:id, 'C', :id, :email, 'hash')"
+                ),
+                {"id": user_id, "email": f"{user_id}@example.com"},
+            )
+        conexao.execute(
+            text(
+                "INSERT INTO ciclos (id, titulo, moeda, id_usuario) "
+                "VALUES (9001, 'Convite', 'BRL', 'user-cd')"
+            )
+        )
+        conexao.execute(
+            text(
+                "INSERT INTO ciclo_convites (ciclo_id, codigo_hmac, criado_em, "
+                "expires_at, usado_por, usado_em) VALUES (9001, :h, "
+                "'2026-12-21 00:00:00', '2026-12-28 00:00:00', 'user-cc', "
+                "'2026-12-21 01:00:00')"
+            ),
+            {"h": "a" * 64},
+        )
+        conexao.execute(text("DELETE FROM users WHERE id = 'user-cc'"))
+
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT usado_por, usado_em IS NOT NULL FROM ciclo_convites")
+        ).one() == (None, 1)
+
+    with mysql.begin() as conexao:
+        conexao.execute(text("DELETE FROM ciclos WHERE id = 9001"))
+        conexao.execute(text("DELETE FROM users WHERE id = 'user-cd'"))
+    with mysql.connect() as conexao:
+        assert conexao.execute(text("SELECT COUNT(*) FROM ciclo_convites")).scalar() == 0
+
+
+def _viagem_compartilhada(mysql, config):
+    """f4b8d2a6c0e3: tabela e coluna vão e voltam, e as FKs agem no MySQL.
+
+    Apagar a conta do convidado leva a linha de `ciclo_participantes`
+    (`CASCADE`) e deixa o gasto dele com `criado_por` vazio (`SET NULL`).
+    """
+    command.downgrade(config, "e5b7c9d1f3a4")
+    assert "ciclo_participantes" not in inspect(mysql).get_table_names()
+    assert "criado_por" not in {
+        coluna["name"] for coluna in inspect(mysql).get_columns("gastos_dia")
+    }
+    command.upgrade(config, "head")
+    assert "ciclo_participantes" in inspect(mysql).get_table_names()
+
+    with mysql.begin() as conexao:
+        dia_id = conexao.execute(
+            text("SELECT id FROM dias WHERE client_id = 'h00'")
+        ).scalar_one()
+        conexao.execute(
+            text(
+                "INSERT INTO users (id, nome, username, email, senha_hash) "
+                "VALUES ('user-p', 'P', 'user_p', 'p@example.com', 'hash')"
+            )
+        )
+        conexao.execute(
+            text(
+                "INSERT INTO ciclo_participantes (ciclo_id, user_id, entrou_em) "
+                "VALUES (1, 'user-p', '2026-12-21 00:00:00')"
+            )
+        )
+        conexao.execute(
+            text(
+                "INSERT INTO gastos_dia (client_id, dia_id, titulo, valor, "
+                "criado_por) VALUES ('g-p', :dia, 'Café', 5.00, 'user-p')"
+            ),
+            {"dia": dia_id},
+        )
+        conexao.execute(text("DELETE FROM users WHERE id = 'user-p'"))
+
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT COUNT(*) FROM ciclo_participantes")
+        ).scalar() == 0
+        assert conexao.execute(
+            text("SELECT criado_por FROM gastos_dia WHERE client_id = 'g-p'")
+        ).one() == (None,)
+
+    # Desce de novo com o gasto gravado: a coluna sai e o gasto fica.
+    command.downgrade(config, "e5b7c9d1f3a4")
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT titulo FROM gastos_dia WHERE client_id = 'g-p'")
+        ).scalar() == "Café"
+    command.upgrade(config, "head")
 
 
 def _pluggy_eventos_com_skip_locked(mysql, config):

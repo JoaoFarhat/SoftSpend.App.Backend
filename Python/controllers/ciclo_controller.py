@@ -30,10 +30,15 @@ def get_ciclos_resumo(
     antes_de: int | None = Query(None, gt=0),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
+    # Viagem compartilhada (regra 7): sem ele, só as próprias, como sempre —
+    # o app publicado trata tudo o que vem aqui como dele. Só o app novo manda.
+    compartilhadas: bool = Query(False),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    pagina = ciclo_service.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+    pagina = ciclo_service.get_ciclos_resumo(
+        db, user_id, antes_de=antes_de, skip=skip, limit=limit, compartilhadas=compartilhadas
+    )
     if pagina.proximo_antes_de is not None:
         response.headers[HEADER_PROXIMO_ANTES_DE] = str(pagina.proximo_antes_de)
     return pagina.ciclos
@@ -42,10 +47,7 @@ def get_ciclos_resumo(
 @router.get("/ciclos/{ciclo_id}", response_model=CicloResponse)
 @limiter.limit("60/minute")
 def get_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
-    ciclo = ciclo_service.get_user_ciclo_by_id(db, ciclo_id, user_id)
-    if not ciclo:
-        raise HTTPException(status_code=404, detail="Ciclo não encontrado")
-    return ciclo
+    return ciclo_service.ler_ciclo(db, ciclo_id, user_id)
 
 
 ERRO_PACOTE_GRANDE = "pacote_grande_demais"

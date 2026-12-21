@@ -2,6 +2,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session, selectinload
 import models
 from dtos.tipos import MOEDA_PADRAO
+from services import acesso_ciclo
 
 
 def criar_ciclo(db: Session, ciclo: models.Ciclo):
@@ -10,7 +11,24 @@ def criar_ciclo(db: Session, ciclo: models.Ciclo):
     db.refresh(ciclo)
     return ciclo
 
-def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
+def _filtro_resumo(user_id: str, compartilhadas: bool):
+    # Sem `compartilhadas`, só as viagens próprias, de propósito (regra 7 de
+    # `docs/viagem-compartilhada.md`): o app publicado trata tudo o que vem
+    # aqui como dele. Com ele (só o app novo manda), as próprias e as
+    # compartilhadas, pela mesma regra de acesso de `acesso_ciclo`.
+    if compartilhadas:
+        return acesso_ciclo.condicao_acesso(user_id)
+    return models.Ciclo.id_usuario == user_id
+
+
+def get_ciclos_resumo(
+    db: Session,
+    user_id: str,
+    antes_de: int | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+    compartilhadas: bool = False,
+):
     query = (
         db.query(models.Ciclo)
         .options(
@@ -19,8 +37,10 @@ def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, sk
             .selectinload(models.Gasto.open_finance_match)
             .selectinload(models.ExpenseTransactionMatch.transacao)
         )
-        .filter(models.Ciclo.id_usuario == user_id)
+        .filter(_filtro_resumo(user_id, compartilhadas))
     )
+    # Uma ordem só (`id` desc) para as duas listas: o cursor `antes_de` vale
+    # igual com ou sem as compartilhadas.
     if antes_de is not None:
         query = query.filter(models.Ciclo.id < antes_de)
     return (
@@ -31,10 +51,12 @@ def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, sk
     )
 
 
-def existe_ciclo_antes_de(db: Session, user_id: str, antes_de: int) -> bool:
+def existe_ciclo_antes_de(
+    db: Session, user_id: str, antes_de: int, compartilhadas: bool = False
+) -> bool:
     return (
         db.query(models.Ciclo.id)
-        .filter(models.Ciclo.id_usuario == user_id, models.Ciclo.id < antes_de)
+        .filter(_filtro_resumo(user_id, compartilhadas), models.Ciclo.id < antes_de)
         .first()
         is not None
     )
@@ -62,6 +84,9 @@ def get_user_ciclo_by_id(
     # numa viagem trava o ciclo primeiro (ordem: ciclo → dia(s) → gasto).
     # `carregar_viagem=False` só trava, sem trazer dias e gastos: lançar ou
     # apagar um gasto não precisa ler a viagem inteira.
+    # Dono ou convidado (`acesso_ciclo.condicao_acesso`): quem não tem acesso
+    # recebe `None` e não trava a linha. O que só o dono faz é barrado antes,
+    # por `acesso_ciclo.exigir_dono`.
     query = db.query(models.Ciclo)
     if carregar_viagem:
         query = query.options(
@@ -71,17 +96,35 @@ def get_user_ciclo_by_id(
             .selectinload(models.ExpenseTransactionMatch.transacao)
         )
     query = query.filter(
-        models.Ciclo.id == ciclo_id, models.Ciclo.id_usuario == user_id
+        models.Ciclo.id == ciclo_id, acesso_ciclo.condicao_acesso(user_id)
     )
     if para_atualizar:
         query = query.with_for_update()
     return query.first()
 
 
+def travar_ciclo_por_id(db: Session, ciclo_id: int):
+    """Trava a viagem pelo id, sem conferir acesso.
+
+    Só para o aceite do convite (`convite_service.aceitar`): quem entra ainda
+    não tem acesso, e é o código válido, conferido antes, que o autoriza.
+    Serializa os aceites da mesma viagem (teto de convidados e uso único do
+    código) na ordem de sempre: viagem primeiro.
+    """
+    return (
+        db.query(models.Ciclo)
+        .filter(models.Ciclo.id == ciclo_id)
+        .with_for_update()
+        .first()
+    )
+
+
 def find_by_client_id(db: Session, client_id: str, user_id: str, para_atualizar: bool = False):
     # `para_atualizar` faz leitura com bloqueio (SELECT ... FOR UPDATE), que no
     # MySQL (REPEATABLE READ) enxerga a linha que outro pedido acabou de
     # gravar; a leitura comum devolveria a foto tirada no início da transação.
+    # Só a viagem própria: é a deduplicação do `uix_ciclo_client_id_usuario`,
+    # não conferência de acesso.
     query = db.query(models.Ciclo).filter(
         models.Ciclo.client_id == client_id, models.Ciclo.id_usuario == user_id
     )

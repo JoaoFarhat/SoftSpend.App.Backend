@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 import models
 from dtos.fatura import MAXIMO_COMPRAS, FaturaLida, MatchPrevia
 from repositories.paginacao import paginar_desc
-from services import open_finance_reconciliation_service
+from services import acesso_ciclo, open_finance_reconciliation_service
 from services.dia_calendario import data_do_dia
 from services.fatura_arquivo_service import (
     ErroFatura,
@@ -76,7 +76,7 @@ def marcar_previa(
         )
         .filter(
             models.Ciclo.id == ciclo_id,
-            models.Ciclo.id_usuario == user_id,
+            acesso_ciclo.condicao_acesso(user_id),
         )
         .first()
     )
@@ -94,11 +94,13 @@ def marcar_previa(
     primeira_data = min(data for _, data in dias)
     ultima_data = max(data for _, data in dias)
     dia_por_data = {data: dia.id for dia, data in dias}
+    dono = ciclo.id_usuario
     gastos = [
         gasto
         for dia, _ in dias
         for gasto in dia.gastos
         if gasto.open_finance_match is None
+        and (gasto.criado_por or dono) == user_id
     ]
 
     pares: dict[int, list] = {}
