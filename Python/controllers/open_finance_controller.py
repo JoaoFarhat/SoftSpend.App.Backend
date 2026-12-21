@@ -9,13 +9,16 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
+    Query,
     Request,
 )
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
+from controllers.paginacao import responder_pagina, validar_antes_de
 from database import get_db
 from dependencies import get_current_user_id
 from dtos.open_finance import (
@@ -128,10 +131,21 @@ def listar_conexoes(
 @limiter.limit("60/minute")
 def listar_cartoes(
     request: Request,
+    response: Response,
+    antes_de: str | None = Query(None, min_length=1, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    return open_finance_repository.listar_cartoes(db, user_id)
+    pagina = open_finance_repository.listar_cartoes(
+        db,
+        user_id,
+        antes_de=validar_antes_de(antes_de),
+        skip=skip,
+        limit=limit,
+    )
+    return responder_pagina(response, pagina)
 
 
 @router.get(
@@ -141,14 +155,26 @@ def listar_cartoes(
 @limiter.limit("60/minute")
 def listar_faturas(
     request: Request,
+    response: Response,
     cartao_id: int,
+    antes_de: str | None = Query(None, min_length=1, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
     cartao = open_finance_repository.buscar_cartao(db, user_id, cartao_id)
     if not cartao:
         raise HTTPException(status_code=404, detail="Cartão não encontrado")
-    return open_finance_repository.listar_faturas(db, user_id, cartao_id)
+    pagina = open_finance_repository.listar_faturas(
+        db,
+        user_id,
+        cartao_id,
+        antes_de=validar_antes_de(antes_de),
+        skip=skip,
+        limit=limit,
+    )
+    return responder_pagina(response, pagina)
 
 
 @router.get(
@@ -179,14 +205,26 @@ def detalhar_fatura(
 @limiter.limit("60/minute")
 def listar_transacoes(
     request: Request,
+    response: Response,
     cartao_id: int,
+    antes_de: str | None = Query(None, min_length=1, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
     cartao = open_finance_repository.buscar_cartao(db, user_id, cartao_id)
     if not cartao:
         raise HTTPException(status_code=404, detail="Cartão não encontrado")
-    return open_finance_repository.listar_transacoes(db, user_id, cartao_id)
+    pagina = open_finance_repository.listar_transacoes(
+        db,
+        user_id,
+        cartao_id,
+        antes_de=validar_antes_de(antes_de),
+        skip=skip,
+        limit=limit,
+    )
+    return responder_pagina(response, pagina)
 
 
 @router.get(

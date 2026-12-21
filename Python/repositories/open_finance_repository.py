@@ -2,6 +2,7 @@ import logging
 
 from sqlalchemy.orm import Session, contains_eager, selectinload
 import models
+from repositories.paginacao import paginar_desc
 
 logger = logging.getLogger(__name__)
 
@@ -181,12 +182,23 @@ def listar_conexoes(db: Session, user_id: str):
     )
 
 
-def listar_cartoes(db: Session, user_id: str):
-    return (
-        db.query(models.CreditCardAccount)
-        .filter(models.CreditCardAccount.user_id == user_id)
-        .order_by(models.CreditCardAccount.created_at.desc())
-        .all()
+def listar_cartoes(
+    db: Session,
+    user_id: str,
+    antes_de: str | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+):
+    query = db.query(models.CreditCardAccount).filter(
+        models.CreditCardAccount.user_id == user_id
+    )
+    return paginar_desc(
+        query,
+        models.CreditCardAccount,
+        models.CreditCardAccount.created_at,
+        antes_de=antes_de,
+        skip=skip,
+        limit=limit,
     )
 
 
@@ -201,28 +213,51 @@ def buscar_cartao(db: Session, user_id: str, cartao_id: int):
     )
 
 
-def listar_faturas(db: Session, user_id: str, cartao_id: int):
-    return (
-        db.query(models.CreditCardBill)
-        .filter(
-            models.CreditCardBill.user_id == user_id,
-            models.CreditCardBill.cartao_id == cartao_id,
-        )
-        .order_by(models.CreditCardBill.due_date.desc())
-        .all()
+def listar_faturas(
+    db: Session,
+    user_id: str,
+    cartao_id: int,
+    antes_de: str | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+):
+    query = db.query(models.CreditCardBill).filter(
+        models.CreditCardBill.user_id == user_id,
+        models.CreditCardBill.cartao_id == cartao_id,
+    )
+    return paginar_desc(
+        query,
+        models.CreditCardBill,
+        models.CreditCardBill.due_date,
+        antes_de=antes_de,
+        skip=skip,
+        limit=limit,
     )
 
 
-def listar_transacoes(db: Session, user_id: str, cartao_id: int):
-    return (
+def listar_transacoes(
+    db: Session,
+    user_id: str,
+    cartao_id: int,
+    antes_de: str | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+):
+    query = (
         db.query(models.CreditCardTransaction)
         .options(selectinload(models.CreditCardTransaction.open_finance_match))
         .filter(
             models.CreditCardTransaction.user_id == user_id,
             models.CreditCardTransaction.cartao_id == cartao_id,
         )
-        .order_by(models.CreditCardTransaction.date.desc())
-        .all()
+    )
+    return paginar_desc(
+        query,
+        models.CreditCardTransaction,
+        models.CreditCardTransaction.date,
+        antes_de=antes_de,
+        skip=skip,
+        limit=limit,
     )
 
 

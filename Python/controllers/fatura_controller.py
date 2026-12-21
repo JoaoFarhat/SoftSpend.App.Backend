@@ -1,10 +1,21 @@
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
+from controllers.paginacao import responder_pagina, validar_antes_de
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
 from dtos.fatura import FaturaLida
@@ -162,10 +173,21 @@ def conciliar_fatura(
 @limiter.limit("60/minute")
 def listar_faturas_importadas(
     request: Request,
+    response: Response,
+    antes_de: str | None = Query(None, min_length=1, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    return fatura_service.listar_importadas(db, user_id)
+    pagina = fatura_service.listar_importadas(
+        db,
+        user_id,
+        antes_de=validar_antes_de(antes_de),
+        skip=skip,
+        limit=limit,
+    )
+    return responder_pagina(response, pagina)
 
 
 @router.get(
