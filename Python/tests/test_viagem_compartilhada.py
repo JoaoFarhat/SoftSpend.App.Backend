@@ -62,6 +62,8 @@ def ambiente(monkeypatch, tmp_path):
     )
     monkeypatch.delenv("OPEN_FINANCE_ENABLED", raising=False)
     monkeypatch.delenv("BILLING_ENFORCEMENT", raising=False)
+    monkeypatch.setenv("EMAIL_RELATORIO_ENABLED", "true")
+    monkeypatch.setenv("EMAIL_REMETENTE", "SoftSpend <nao-responda@example.com>")
     sys.modules.pop("main", None)
     app = importlib.import_module("main").app
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
@@ -372,6 +374,27 @@ def test_convidado_le_lanca_edita_move_anexa_exporta_e_apaga(ambiente, compartil
     assert _totais(ambiente, v) == (Decimal("0.00"), Decimal("100.00"), Decimal("100.00"))
 
 
+def test_convidado_envia_relatorio_por_email(ambiente, compartilhada, monkeypatch):
+    """O envio é outra entrega do export, que o convidado já pode fazer."""
+    from services import email_service
+
+    v = compartilhada
+    envios = []
+    monkeypatch.setattr(
+        email_service, "enviar_relatorio", lambda **dados: envios.append(dados)
+    )
+
+    resposta = ambiente.como(CONVIDADO).post(
+        f"/ciclos/{v['ciclo']}/export/email",
+        json={"email": "financeiro@example.com"},
+    )
+
+    assert resposta.status_code == 204, resposta.text
+    assert len(envios) == 1
+    assert envios[0]["responder_para"] == f"{CONVIDADO}@example.com"
+    assert envios[0]["nome_anexo"].endswith(".pdf")
+
+
 def test_dono_edita_gasto_do_convidado(ambiente, compartilhada):
     v = compartilhada
     proprio = ambiente.como(CONVIDADO).post(
@@ -660,6 +683,7 @@ ROTAS = [
     ("GET", "/ciclos/{ciclo_id}/export?formato=pdf", None, "ciclo"),
     ("GET", "/ciclos/{ciclo_id}/export?formato=csv", None, "ciclo"),
     ("GET", "/ciclos/{ciclo_id}/export?formato=zip", None, "ciclo"),
+    ("POST", "/ciclos/{ciclo_id}/export/email", {"email": "financeiro@example.com"}, "ciclo"),
     ("GET", "/ciclos/{ciclo_id}/dias", None, "ciclo"),
     ("POST", "/ciclos/{ciclo_id}/dias", {"client_id": "x", "data": "2026-11-05T03:00:00Z"}, "ciclo"),
     ("POST", "/ciclos/{ciclo_id}/dias/lote", [{"client_id": "x", "data": "2026-11-05T03:00:00Z"}], "ciclo"),
@@ -1119,7 +1143,7 @@ def test_migration_desce_e_sobe_sem_perder_gastos(tmp_path):
         )
 
     modulo = _executar(engine, "downgrade")
-    assert modulo.down_revision == "e5b7c9d1f3a4"
+    assert modulo.down_revision == "f4a6c8e0b2d4"
     inspetor = inspect(engine)
     assert "ciclo_participantes" not in inspetor.get_table_names()
     assert "criado_por" not in {c["name"] for c in inspetor.get_columns("gastos_dia")}

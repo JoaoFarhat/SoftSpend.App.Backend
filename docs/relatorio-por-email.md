@@ -35,8 +35,10 @@ mesmas do export). Corpo:
    ASCII, sem o formato `Nome <endereço>`; vírgula, ponto e vírgula, espaço,
    lista e quebra de linha dão 422. Campo extra (`cc`, `bcc`) também. O SES
    recebe `Destination.ToAddresses` só com esse endereço.
-2. **Só a dona da viagem envia.** A viagem vem de `get_user_ciclo_by_id`;
-   de outra conta é 404, sem chamar o SES nem gastar vaga.
+2. **Dono e convidado enviam.** O envio é outra entrega do export, que os
+   dois já podem fazer; o `Reply-To` é a conta que pediu. A viagem vem de
+   `get_user_ciclo_by_id` (dono ou convidado); de outra conta é 404, sem
+   chamar o SES nem gastar vaga.
 3. **Mesma assinatura do export.** Sem acesso, 403 `subscription_required`.
 4. **O anexo é o relatório do export.** CSV: `gerar_csv`, os mesmos bytes do
    `GET /ciclos/{id}/export?formato=csv`. PDF: `gerar_pdf(ciclo, links=False)`

@@ -141,7 +141,8 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
 `5/minute`, handler síncrono) manda o relatório como anexo pelo SES.
 
 - `RelatorioEmailRequest`: `EmailStr` só ASCII, sem `Nome <...>`, um
-  destinatário, `extra="forbid"`; senão 422. Ciclo de outro usuário 404.
+  destinatário, `extra="forbid"`; senão 422. Sem acesso à viagem (nem
+  dono nem convidado): 404.
 - Anexo: CSV = `gerar_csv` (bytes do export); PDF = `gerar_pdf(ciclo,
   links=False)` — miniatura sem o link "original" e sem assinar URL.
   Acima de 10 MB (`email_service.RELATORIO_MAX_BYTES`): `413
