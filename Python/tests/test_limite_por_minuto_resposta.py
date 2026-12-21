@@ -9,6 +9,7 @@ o mesmo corpo de antes.
 """
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import limiter as limiter_module
@@ -77,16 +78,18 @@ def test_429_daily_ai_limit_segue_igual(monkeypatch):
     monkeypatch.setattr(limiter_module.limiter, "enabled", False)
 
     app.dependency_overrides[get_current_user_id] = lambda: "user-429"
-    limite_ia._contadores.clear()
+
+    def _sem_vaga(db, user_id, tipo, hoje=None):
+        raise HTTPException(status_code=429, detail="daily_ai_limit")
+
+    # O 429 do teto diário é o mesmo, venha da reserva atômica ou deste dublê.
+    monkeypatch.setattr(limite_ia, "contar", _sem_vaga)
     try:
-        # A vaga do dia já foi gasta: o pedido leva 429 antes de chegar à IA.
-        limite_ia.contar("user-429", limite_ia.COMPROVANTE)
         resposta = TestClient(app).post(
             "/gastos/extrair",
             files={"imagem": ("nota.png", _PNG, "image/png")},
         )
     finally:
-        limite_ia._contadores.clear()
         app.dependency_overrides.clear()
 
     assert resposta.status_code == 429

@@ -191,9 +191,6 @@ async def criar_connect_token(
         raise PluggyRequestError(503, "Credenciais do Pluggy não configuradas")
 
     options: dict[str, Any] = {"clientUserId": client_user_id}
-    webhook_url = os.getenv("PLUGGY_WEBHOOK_URL")
-    if webhook_url:
-        options["webhookUrl"] = webhook_url
     if oauth_redirect_uri:
         options["oauthRedirectUri"] = str(oauth_redirect_uri)
     if avoid_duplicates:

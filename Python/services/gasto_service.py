@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -5,12 +6,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 import models, dtos
 from dtos.gasto import GastoRequest
+from dtos.gasto.gasto_request import valor_bate_conversao
 from repositories import gasto_repository, dia_repository, ciclo_repository
 from services import dia_service, open_finance_reconciliation_service, storage_service
 from services.comprovante_cleanup import (
     marcar_comprovante_para_remover,
     marcar_comprovante_para_remover_no_rollback,
 )
+
+logger = logging.getLogger(__name__)
 
 # Teto da coluna `ciclos.gasto_total` (Numeric(10, 2)): um gasto que levasse o
 # total da viagem além dele fazia o MySQL recusar o UPDATE do
@@ -153,8 +157,25 @@ def _travar_gasto(db: Session, gasto_id: int, user_id: str, novo_dia_id: int | N
     )
 
 
-def buscar_gasto(db: Session, gasto_id: int, user_id: str):
-    return _buscar_gasto_do_usuario(db, gasto_id, user_id)
+def _limpar_moeda_se_valor_nao_bate(gasto: models.Gasto, valor: Decimal):
+    """PUT sem chaves de moeda: mantém a conversão só se ela ainda explica o valor."""
+    if (
+        gasto.moeda_original is None
+        or gasto.valor_original is None
+        or gasto.cotacao is None
+    ):
+        return
+
+    if valor_bate_conversao(valor, gasto.valor_original, gasto.cotacao):
+        return
+
+    gasto.moeda_original = None
+    gasto.valor_original = None
+    gasto.cotacao = None
+    logger.info(
+        "Conversão da moeda não bateu; limpando moeda do gasto %s",
+        gasto.id,
+    )
 
 
 def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, user_id: str):
@@ -193,13 +214,17 @@ def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, use
     gasto.titulo = gasto_request.titulo
     gasto.valor = gasto_request.valor
     gasto.categoria = gasto_request.categoria
-    # Os três campos de moeda andam juntos: o app que não os conhece não manda
-    # nenhuma chave e a cotação gravada fica; com qualquer uma presente, o
+    # Os três campos de moeda andam juntos: com qualquer chave presente, o
     # `GastoRequest` já garantiu os três preenchidos ou todos `null` (limpa).
+    # Sem as chaves (o app antigo não as conhece), a conversão gravada só fica
+    # se o valor novo ainda bater com ela; senão sai para não ir conta errada
+    # ao relatório.
     if gasto_request.mexe_na_moeda():
         gasto.moeda_original = gasto_request.moeda_original
         gasto.valor_original = gasto_request.valor_original
         gasto.cotacao = gasto_request.cotacao
+    else:
+        _limpar_moeda_se_valor_nao_bate(gasto, gasto_request.valor)
 
     gasto_repository.atualizar_gasto(db, gasto)
     open_finance_reconciliation_service.conciliar_gasto(db, gasto, user_id)
@@ -223,7 +248,7 @@ def remover_gasto(db: Session, gasto_id: int, user_id: str):
     return None
 
 
-def _buscar_gasto_do_usuario(db: Session, gasto_id: int, user_id: str) -> models.Gasto:
+def buscar_gasto(db: Session, gasto_id: int, user_id: str) -> models.Gasto:
     # Só a conferência de dono, sem trava: nos caminhos de comprovante a
     # linha não pode ficar presa durante o upload ao bucket (a parte lenta).
     # A `comprovante_key` é relida com trava em `_travar_gasto_comprovante`.
@@ -260,7 +285,7 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
     if not storage_service.esta_configurado():
         raise HTTPException(status_code=503, detail="Armazenamento de comprovantes indisponível")
 
-    _buscar_gasto_do_usuario(db, gasto_id, user_id)
+    buscar_gasto(db, gasto_id, user_id)
 
     # ValueError do storage = arquivo ilegivel/invalido: responde 422 com a
     # mensagem para o usuario, antes de qualquer gravacao no banco. Sem este
@@ -290,7 +315,7 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
 
 
 def remover_comprovante(db: Session, gasto_id: int, user_id: str):
-    _buscar_gasto_do_usuario(db, gasto_id, user_id)
+    buscar_gasto(db, gasto_id, user_id)
     gasto = _travar_gasto_comprovante(db, gasto_id)
     key = gasto.comprovante_key
 

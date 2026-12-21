@@ -8,7 +8,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from database import get_db
-from controllers.ciclo_controller import router as ciclo_router
+from controllers.ciclo_controller import (
+    HEADER_PROXIMO_ANTES_DE,
+    router as ciclo_router,
+)
 from controllers.dia_controller import router as dia_router
 from controllers.gasto_controller import router as gasto_router
 from controllers.auth_controller import router as auth_router
@@ -24,10 +27,11 @@ from middlewares import (
     RequestIDMiddleware,
     LoggingMiddleware,
     EnforceHTTPSMiddleware,
+    PacoteTemporarioMiddleware,
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
-from services import comprovante_cleanup, pluggy_eventos_service
+from services import comprovante_cleanup, export_service, pluggy_eventos_service
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -38,8 +42,15 @@ OPEN_FINANCE_ENABLED = (
     os.getenv("OPEN_FINANCE_ENABLED", "false").lower() == "true"
 )
 
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Pacote ZIP que sobrou de uma queda no meio do envio (docs/pacote-zip.md,
+    # regra 8). Falha aqui nao pode impedir a API de subir.
+    try:
+        export_service.limpar_temporarios()
+    except Exception as erro:
+        logger.warning("Falha ao limpar pacotes temporarios: %s", type(erro).__name__)
     # Worker dos eventos do webhook do Pluggy (`pluggy_eventos_service`): ao
     # subir já processa o que ficou pendente do processo anterior.
     tarefa = None
@@ -73,7 +84,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[HEADER_PROXIMO_ANTES_DE],
 )
+# Último registrado é o primeiro por onde a requisição passa: a limpeza fica
+# por fora de todos os middlewares e roda mesmo quando um deles falha.
+app.add_middleware(PacoteTemporarioMiddleware)
 
 app.include_router(ciclo_router)
 app.include_router(dia_router)

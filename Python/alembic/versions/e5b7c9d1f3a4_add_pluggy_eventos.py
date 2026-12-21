@@ -1,7 +1,7 @@
 """webhook do Pluggy: tabela pluggy_eventos (grava antes de responder)
 
 Revision ID: e5b7c9d1f3a4
-Revises: d3f7b1c5e9a2
+Revises: e6a8c1d4b7f0
 Create Date: 2026-12-18 00:00:00.000000
 
 O webhook do Pluggy passa a gravar o evento aqui e só responder 200 depois
@@ -20,7 +20,7 @@ from sqlalchemy.dialects import mysql
 
 # revision identifiers, used by Alembic.
 revision: str = 'e5b7c9d1f3a4'
-down_revision: Union[str, None] = 'd3f7b1c5e9a2'
+down_revision: Union[str, None] = 'e6a8c1d4b7f0'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

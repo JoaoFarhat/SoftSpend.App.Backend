@@ -610,7 +610,7 @@ def test_migration_sobe_e_desce(tmp_path):
 
     modulo = _executar(engine, "e5b7c9d1f3a4_add_pluggy_eventos.py", "upgrade")
 
-    assert modulo.down_revision == "d3f7b1c5e9a2"
+    assert modulo.down_revision == "e6a8c1d4b7f0"
     inspetor = inspect(engine)
     colunas_migr = {c["name"] for c in inspetor.get_columns("pluggy_eventos")}
     assert colunas_migr == set(models.PluggyEvento.__table__.columns.keys())

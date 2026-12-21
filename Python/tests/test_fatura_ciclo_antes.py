@@ -109,11 +109,9 @@ def ambiente(monkeypatch, tmp_path):
         yield session
 
     app.dependency_overrides[get_db] = override_db
-    limite_ia._contadores.clear()
     try:
         yield _Ambiente(app, session)
     finally:
-        limite_ia._contadores.clear()
         app.dependency_overrides.clear()
         session.close()
         engine.dispose()
@@ -163,10 +161,13 @@ def _ler(client, conteudo: bytes, nome: str, content_type: str, **form):
     )
 
 
-def _usado_fatura(user_id: str) -> int:
-    return limite_ia._contadores.get(
-        (user_id, limite_ia.FATURA, limite_ia._hoje()), 0
-    )
+def _usado_fatura(session, user_id: str) -> int:
+    import models
+
+    uso = session.query(models.UsoIA).filter_by(
+        usuario_id=user_id, tipo=limite_ia.FATURA, dia=limite_ia._hoje()
+    ).one_or_none()
+    return uso.n if uso is not None else 0
 
 
 # ------------------------------------------------------------------ testes
@@ -189,7 +190,7 @@ def test_pdf_ciclo_de_outro_usuario_da_404_antes_da_ia(ambiente, ia_espiao):
     # O ciclo foi recusado antes do upload, do teto diário e do Claude.
     assert chamadas == []
     assert falso.chamadas == []
-    assert _usado_fatura(USER_A) == 0
+    assert _usado_fatura(ambiente.session, USER_A) == 0
 
 
 def test_pdf_ciclo_inexistente_da_404_antes_da_ia(ambiente, ia_espiao):
@@ -207,7 +208,7 @@ def test_pdf_ciclo_inexistente_da_404_antes_da_ia(ambiente, ia_espiao):
     assert resposta.json()["error"] == "Ciclo não encontrado"
     assert chamadas == []
     assert falso.chamadas == []
-    assert _usado_fatura(USER_A) == 0
+    assert _usado_fatura(ambiente.session, USER_A) == 0
 
 
 def test_csv_com_ciclo_valido_devolve_previa_com_dia_id(ambiente, ia_espiao):

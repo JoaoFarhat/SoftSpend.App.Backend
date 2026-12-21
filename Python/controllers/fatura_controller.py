@@ -72,7 +72,9 @@ async def ler_fatura(
                 fatura_arquivo_service.desproteger_pdf, conteudo, senha
             )
             # Só o PDF vai à IA (OFX e CSV não contam no teto diário).
-            dia_contado = limite_ia.contar(user_id, limite_ia.FATURA)
+            dia_contado = await run_in_threadpool(
+                limite_ia.contar, db, user_id, limite_ia.FATURA
+            )
             bruta = await run_in_threadpool(fatura_ia_service.ler_fatura_pdf, pdf_aberto)
         elif tipo == "ofx":
             bruta = await run_in_threadpool(fatura_arquivo_service.ler_ofx, conteudo)
@@ -89,7 +91,13 @@ async def ler_fatura(
         # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
         # 429, Claude fora do ar ou rede): 503 e a vaga volta no mesmo dia
         # do `contar` (a virada UTC pode ter passado durante a chamada).
-        limite_ia.devolver(user_id, limite_ia.FATURA, hoje=dia_contado)
+        await run_in_threadpool(
+            limite_ia.devolver,
+            db,
+            user_id,
+            limite_ia.FATURA,
+            hoje=dia_contado,
+        )
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     except ErroFatura as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)

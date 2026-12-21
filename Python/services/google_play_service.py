@@ -49,6 +49,11 @@ ESCOPO = "https://www.googleapis.com/auth/androidpublisher"
 CERTS_OIDC = "https://www.googleapis.com/oauth2/v3/certs"
 EMISSORES_GOOGLE = ("accounts.google.com", "https://accounts.google.com")
 TIMEOUT_SEGUNDOS = 10
+INTERVALO_BUSCA_JWKS_SEGUNDOS = 300
+CACHE_JWKS_SEGUNDOS = 3600
+# A chave vencida é só uma reserva para uma queda curta do Google. Sem este
+# teto, uma chave que o Google tirou do JWKS continuaria aceita para sempre.
+CACHE_JWKS_RESERVA_SEGUNDOS = 24 * 60 * 60
 
 # `subscriptionState` da subscriptionsv2.
 ESTADO_PENDENTE = "SUBSCRIPTION_STATE_PENDING"
@@ -365,6 +370,106 @@ class ClienteGoogle:
             raise GoogleIndisponivel(f"acknowledge HTTP {status}")
 
 
+_jwks = None
+_jwks_lock = threading.Lock()
+_jwks_chaves: dict[str, object] = {}
+_jwks_carregado_em: float | None = None
+_jwks_ultima_busca: float | None = None
+
+
+def _relogio_jwks() -> float:
+    return time.monotonic()
+
+
+def _reiniciar_cache_jwks() -> None:
+    global _jwks_carregado_em, _jwks_ultima_busca
+    with _jwks_lock:
+        _jwks_chaves.clear()
+        _jwks_carregado_em = None
+        _jwks_ultima_busca = None
+
+
+def _kid_do_token(token: str) -> str:
+    import jwt
+
+    try:
+        cabecalho = jwt.get_unverified_header(token)
+    except Exception as exc:
+        raise TokenPubSubInvalido(type(exc).__name__) from None
+    kid = cabecalho.get("kid") if isinstance(cabecalho, dict) else None
+    if not isinstance(kid, str) or not kid:
+        raise TokenPubSubInvalido("kid")
+    return kid
+
+
+def _chave_em_cache(kid: str, agora: float, aceitar_vencida: bool = False):
+    with _jwks_lock:
+        if _jwks_carregado_em is None:
+            return None
+        validade = (
+            CACHE_JWKS_RESERVA_SEGUNDOS if aceitar_vencida else CACHE_JWKS_SEGUNDOS
+        )
+        if agora - _jwks_carregado_em >= validade:
+            return None
+        return _jwks_chaves.get(kid)
+
+
+def _reservar_busca_jwks(agora: float) -> bool:
+    global _jwks_ultima_busca
+    with _jwks_lock:
+        if (
+            _jwks_ultima_busca is not None
+            and agora - _jwks_ultima_busca < INTERVALO_BUSCA_JWKS_SEGUNDOS
+        ):
+            return False
+        _jwks_ultima_busca = agora
+        return True
+
+
+def _guardar_chaves_jwks(chaves, agora: float) -> None:
+    global _jwks_carregado_em
+    with _jwks_lock:
+        _jwks_chaves.clear()
+        for chave in chaves:
+            key_id = getattr(chave, "key_id", None)
+            if isinstance(key_id, str) and key_id:
+                _jwks_chaves[key_id] = chave
+        _jwks_carregado_em = agora
+
+
+def _chave_jwks_do_token(token: str):
+    """Chave do `kid`; o JWKS só é buscado uma vez a cada 5 minutos.
+
+    O cache fica aqui, e não no `get_signing_key_from_jwt` do `PyJWKClient`,
+    porque esse método buscaria as chaves de novo para cada `kid` desconhecido.
+    """
+    import jwt
+
+    kid = _kid_do_token(token)
+    agora = _relogio_jwks()
+    chave = _chave_em_cache(kid, agora)
+    if chave is not None:
+        return chave
+    if not _reservar_busca_jwks(agora):
+        chave = _chave_em_cache(kid, _relogio_jwks(), aceitar_vencida=True)
+        if chave is not None:
+            return chave
+        raise TokenPubSubInvalido("kid")
+    try:
+        chaves = _cliente_jwks().get_signing_keys(refresh=True)
+    except jwt.PyJWKClientConnectionError:
+        chave = _chave_em_cache(kid, _relogio_jwks(), aceitar_vencida=True)
+        if chave is not None:
+            return chave
+        raise
+    _guardar_chaves_jwks(chaves, _relogio_jwks())
+    with _jwks_lock:
+        chave = _jwks_chaves.get(kid)
+    if chave is None:
+        raise TokenPubSubInvalido("kid")
+    return chave
+
+
 def _claims_do_token(token: str) -> dict:
     """Confere a assinatura do JWT com as chaves públicas do Google.
 
@@ -374,7 +479,7 @@ def _claims_do_token(token: str) -> dict:
     import jwt
 
     try:
-        chave = _cliente_jwks().get_signing_key_from_jwt(token)
+        chave = _chave_jwks_do_token(token)
         return jwt.decode(
             token,
             chave.key,
@@ -383,11 +488,10 @@ def _claims_do_token(token: str) -> dict:
         )
     except jwt.PyJWKClientConnectionError:
         raise GoogleIndisponivel("chaves do Google indisponíveis") from None
+    except TokenPubSubInvalido:
+        raise
     except Exception as exc:
         raise TokenPubSubInvalido(type(exc).__name__) from None
-
-
-_jwks = None
 
 
 def _cliente_jwks():
@@ -395,7 +499,7 @@ def _cliente_jwks():
     if _jwks is None:
         import jwt
 
-        _jwks = jwt.PyJWKClient(CERTS_OIDC, cache_keys=True, lifespan=3600)
+        _jwks = jwt.PyJWKClient(CERTS_OIDC, cache_keys=False, cache_jwk_set=False)
     return _jwks
 
 

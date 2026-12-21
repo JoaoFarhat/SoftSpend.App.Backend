@@ -16,6 +16,16 @@ def _data_dia(dia: DiaRequest):
     return dia.data_local or dia_de_calendario(dia.data)
 
 
+def _listar_existentes(
+    db: Session, ciclo_id: int, client_ids: list[str], para_atualizar: bool = False
+):
+    if not client_ids:
+        return []
+    return dia_repository.listar_por_client_ids(
+        db, ciclo_id, client_ids, para_atualizar=para_atualizar
+    )
+
+
 def listar_dias_por_ciclo(db: Session, ciclo_id: int, user_id: str, skip: int, limit: int):
     ciclo = ciclo_repository.get_user_ciclo_by_id(
         db, ciclo_id, user_id, carregar_viagem=False
@@ -80,18 +90,30 @@ def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id:
     if not ciclo:
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
 
+    client_ids = list(
+        dict.fromkeys(dia.client_id for dia in dias if dia.client_id)
+    )
+    existentes = _listar_existentes(db, ciclo_id, client_ids)
+
     # `dias_existentes` também recebe os dias montados neste pedido: um
     # `client_id` repetido no mesmo corpo reusa o mesmo objeto (senão os dois
     # esbarram no unique `uix_dia_client_id_ciclo` na gravação e o lote vira
     # 500). A resposta mantém a ordem pedida, com o dia nas duas posições.
-    dias_existentes = {d.client_id: d for d in ciclo.dias if d.client_id}
+    dias_existentes = {d.client_id: d for d in existentes}
     novos_dias: List[models.Dia] = []
 
     for dia in dias:
         if dia.client_id and dia.client_id in dias_existentes:
             novos_dias.append(dias_existentes[dia.client_id])
             continue
-        novo = models.Dia(client_id=dia.client_id, data=dia.data, data_dia=_data_dia(dia), saldo=ciclo.diaria, ciclo_id=ciclo_id)
+        novo = models.Dia(
+            client_id=dia.client_id,
+            data=dia.data,
+            data_dia=_data_dia(dia),
+            saldo=ciclo.diaria,
+            ciclo_id=ciclo_id,
+            gastos=[],
+        )
         novos_dias.append(novo)
         if dia.client_id:
             dias_existentes[dia.client_id] = novo
@@ -104,12 +126,14 @@ def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id:
             with db.begin_nested():
                 return dia_repository.criar_dias_lote(db, novos_dias)
         except IntegrityError:
-            lidos = [
-                dia_repository.find_by_client_id(
-                    db, dia.client_id, ciclo_id, para_atualizar=True
+            lidos_por_client_id = {
+                lido.client_id: lido
+                for lido in _listar_existentes(
+                    db, ciclo_id, client_ids, para_atualizar=True
                 )
-                if dia.client_id
-                else None
+            }
+            lidos = [
+                lidos_por_client_id.get(dia.client_id) if dia.client_id else None
                 for dia in dias
             ]
             if any(lido is None for lido in lidos):

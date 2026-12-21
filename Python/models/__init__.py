@@ -9,6 +9,7 @@ from .open_finance import (
     OpenFinanceConnection,
 )
 from .user import User
+from .uso_ia import UsoIA
 from .refresh_token import RefreshToken
 from .assinatura import AppleNotificacao, Assinatura, GoogleNotificacao
 from .redefinicao_senha import CodigoRedefinicaoSenha
