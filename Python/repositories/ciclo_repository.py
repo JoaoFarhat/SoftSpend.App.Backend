@@ -2,6 +2,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session, selectinload
 import models
 from dtos.tipos import MOEDA_PADRAO
+from services import acesso_ciclo
 
 
 def criar_ciclo(db: Session, ciclo: models.Ciclo):
@@ -11,6 +12,9 @@ def criar_ciclo(db: Session, ciclo: models.Ciclo):
     return ciclo
 
 def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
+    # Só as viagens próprias, de propósito (regra 7 de
+    # `docs/viagem-compartilhada.md`): o app publicado trata tudo o que vem
+    # aqui como dele. As compartilhadas entram depois, com parâmetro próprio.
     query = (
         db.query(models.Ciclo)
         .options(
@@ -62,6 +66,9 @@ def get_user_ciclo_by_id(
     # numa viagem trava o ciclo primeiro (ordem: ciclo → dia(s) → gasto).
     # `carregar_viagem=False` só trava, sem trazer dias e gastos: lançar ou
     # apagar um gasto não precisa ler a viagem inteira.
+    # Dono ou convidado (`acesso_ciclo.condicao_acesso`): quem não tem acesso
+    # recebe `None` e não trava a linha. O que só o dono faz é barrado antes,
+    # por `acesso_ciclo.exigir_dono`.
     query = db.query(models.Ciclo)
     if carregar_viagem:
         query = query.options(
@@ -71,7 +78,7 @@ def get_user_ciclo_by_id(
             .selectinload(models.ExpenseTransactionMatch.transacao)
         )
     query = query.filter(
-        models.Ciclo.id == ciclo_id, models.Ciclo.id_usuario == user_id
+        models.Ciclo.id == ciclo_id, acesso_ciclo.condicao_acesso(user_id)
     )
     if para_atualizar:
         query = query.with_for_update()
@@ -82,6 +89,8 @@ def find_by_client_id(db: Session, client_id: str, user_id: str, para_atualizar:
     # `para_atualizar` faz leitura com bloqueio (SELECT ... FOR UPDATE), que no
     # MySQL (REPEATABLE READ) enxerga a linha que outro pedido acabou de
     # gravar; a leitura comum devolveria a foto tirada no início da transação.
+    # Só a viagem própria: é a deduplicação do `uix_ciclo_client_id_usuario`,
+    # não conferência de acesso.
     query = db.query(models.Ciclo).filter(
         models.Ciclo.client_id == client_id, models.Ciclo.id_usuario == user_id
     )

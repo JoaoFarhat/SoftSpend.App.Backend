@@ -25,8 +25,9 @@ from dtos.open_finance import (
     ExpenseTransactionMatchResponse,
 )
 from limiter import limiter
-from repositories import ciclo_repository, open_finance_repository
+from repositories import open_finance_repository
 from services import (
+    acesso_ciclo,
     fatura_arquivo_service,
     fatura_ia_service,
     fatura_service,
@@ -68,14 +69,14 @@ async def ler_fatura(
             # um ciclo apagado em outro aparelho (ou de outro usuário)
             # termina em 404 sem gastar a leitura diária nem a chamada ao
             # Claude. O `marcar_previa` repete a checagem ao marcar a prévia.
-            ciclo = await run_in_threadpool(
-                ciclo_repository.get_user_ciclo_by_id,
-                db,
-                ciclo_id,
-                user_id,
-                carregar_viagem=False,
+            # Por enquanto só o dono (o `marcar_previa` olha `id_usuario`):
+            # a prévia do convidado vem com a conciliação por quem lançou
+            # (regra 9 de `docs/viagem-compartilhada.md`). Convidado aqui
+            # recebe o mesmo 404 de antes, sem gastar a leitura.
+            papel = await run_in_threadpool(
+                acesso_ciclo.papel, db, ciclo_id, user_id
             )
-            if ciclo is None:
+            if papel != acesso_ciclo.DONO:
                 raise HTTPException(status_code=404, detail="Ciclo não encontrado")
         tipo, conteudo = await fatura_arquivo_service.ler_upload(arquivo)
 

@@ -114,6 +114,13 @@ Cadeia de migrations:
     responde 500 com `Table 'softspend.pluggy_eventos' doesn't exist` (o
     Pluggy reenvia) e o worker só loga o erro. Só importa com
     `OPEN_FINANCE_ENABLED=true`. O downgrade apaga a tabela.
+18. `f4b8d2a6c0e3` — viagem compartilhada (base): tabela
+    `ciclo_participantes` (FKs para `ciclos` e `users` com `ON DELETE
+    CASCADE`, único `uix_ciclo_participante (ciclo_id, user_id)`) e
+    `gastos_dia.criado_por` (`String(36)` anulável, FK `ON DELETE SET NULL`,
+    indexada). Sem ela, qualquer rota de viagem, dia ou gasto falha com
+    `Table 'softspend.ciclo_participantes' doesn't exist`. O downgrade apaga a
+    tabela e a coluna; os gastos ficam.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -173,6 +180,34 @@ Greenwich — por isso:
 - Fora do escopo: `CreditCardBill.closing_date`/`due_date` e a `date` das
   transações da fatura — já são datas de calendário, consistentes entre si.
 - Testes em `tests/test_data_do_dia.py`.
+
+## Viagem compartilhada (servidor)
+
+Spec: `docs/viagem-compartilhada.md` (base: regras 1 a 4, 10 e 11). Ainda
+sem rota de convite — fora dos testes, ninguém vira participante.
+
+- `services/acesso_ciclo.py` é o **único** lugar que decide o papel numa
+  viagem: `papel(db, ciclo_id, user_id)` → `dono` (`ciclos.id_usuario`),
+  `convidado` (linha em `ciclo_participantes`) ou `None`; `exigir_acesso`
+  (404) e `exigir_dono` (404, ou 403 `"Só quem criou a viagem pode fazer
+  isso"` para o convidado). `condicao_acesso` é a mesma regra em SQL, usada
+  pelo `ciclo_repository.get_user_ciclo_by_id` — quem não tem acesso não
+  acha nem trava a viagem. Rota nova de viagem, dia, gasto ou comprovante
+  passa por ela (o `test_lista_cobre_todas_as_rotas` cobra).
+- Convidado: lê viagem e dias, cria/edita/move/apaga qualquer gasto, anexa
+  e tira nota, exporta. Só o dono: `PUT`/`DELETE /ciclos/{id}`, criar dias
+  (um e lote) e `DELETE /dias/{id}`. Terceira conta: 404 em tudo.
+- Fora da função, de propósito: o resumo (`GET /usuario/ciclos/resumo`) e a
+  deduplicação de viagem por `client_id` seguem só nas viagens próprias; a
+  prévia da fatura com `ciclo_id` e a conciliação em lote seguem só do dono
+  até a regra 9.
+- `criar_gasto` grava `gastos_dia.criado_por`; o `gasto_service` concilia
+  com quem lançou (vazio = dono), não com quem editou. Nota do convidado vai
+  para `comprovantes/<dono>/`.
+- Participante apagado perde o acesso no pedido seguinte; conta do convidado
+  apagada deixa os gastos com `criado_por` vazio; dono apagando a viagem ou a
+  conta apaga tudo (cascata do banco — nos testes, `PRAGMA foreign_keys=ON`).
+- Testes em `tests/test_viagem_compartilhada.py`.
 
 ## Resumo das viagens (servidor)
 
