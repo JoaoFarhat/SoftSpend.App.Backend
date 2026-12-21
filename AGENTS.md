@@ -250,10 +250,11 @@ Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
   inteiro num savepoint (`IntegrityError` no único = outro pedido gravou
   antes; segue). Dia útil sem arquivo de 3+ dias atrás vira linha
   `moeda = '---'`; hoje e os 2 dias antes nunca são marcados (só 10 min em
-  memória, contra 404 passageiro ou boletim atrasado). Falha da fonte: nada desta consulta é
-  gravado.
+  memória, contra 404 passageiro ou boletim atrasado). Falha da fonte:
+  nada desta consulta é gravado.
 - Testes em `tests/test_cotacao_do_dia.py`, com Banco Central falso e a
-  amostra real `tests/fechamento_20261217.csv`.
+  amostra real `tests/fechamento_20261217.csv`; `tests/test_cotacao.py`
+  guarda o contrato legado que os apps publicados já leem.
 
 ## Data do dia (servidor)
 
