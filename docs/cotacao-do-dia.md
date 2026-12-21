@@ -50,8 +50,8 @@ gasto em moeda estrangeira. Substitui a versão que consultava o Olinda
    memória, que aquele dia ainda não tinha arquivo.
 7. **Moeda que falta no arquivo.** Se o arquivo do dia encontrado não traz
    a moeda (ou se não há arquivo nenhum nos 7 dias): `404`
-   `{"error": "sem_cotacao"}`. A taxa que arredondada a 6 casas daria zero
-   também é `404`.
+   `{"error": "cotacao_indisponivel"}`. A taxa que arredondada a 6 casas
+   daria zero também é `404`.
 8. **Fonte fora do ar.** Erro de rede, mais de 5 segundos, HTTP diferente
    de 200/404, redirecionamento ou arquivo fora do formato: `503`
    `{"error": "banco_central_indisponivel"}`, e **nada** desta consulta é

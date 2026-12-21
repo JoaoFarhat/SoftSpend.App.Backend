@@ -31,9 +31,9 @@ def obter_cotacao(
         return cotacao_service.buscar_cotacao(db, moeda, data)
     except cotacao_service.CotacaoInvalida as exc:
         raise HTTPException(status_code=422, detail=exc.codigo)
-    except cotacao_service.SemCotacao:
+    except cotacao_service.CotacaoIndisponivel:
         raise HTTPException(
-            status_code=404, detail=cotacao_service.ERRO_SEM_COTACAO
+            status_code=404, detail=cotacao_service.ERRO_COTACAO_INDISPONIVEL
         )
     except cotacao_service.BancoCentralIndisponivel:
         raise HTTPException(
