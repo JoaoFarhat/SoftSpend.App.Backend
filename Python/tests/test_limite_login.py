@@ -239,7 +239,7 @@ def test_redefinicao_de_senha_com_sucesso_zera_a_contagem(ambiente):
     assert resposta.status_code == 200, resposta.text
 
 
-def test_email_normalizado_como_no_cadastro_usa_a_mesma_contagem(ambiente):
+def test_espacos_e_dominio_usam_a_mesma_contagem(ambiente):
     client, _, _, _ = ambiente
     email_misto = "Joao@example.com"
     _cadastrar(client, email=email_misto, username="joao_misto")
@@ -265,6 +265,23 @@ def test_email_normalizado_como_no_cadastro_usa_a_mesma_contagem(ambiente):
     assert resposta.status_code == 429, resposta.text
 
 
+def test_maiusculas_na_parte_local_compartilham_a_contagem(ambiente):
+    client, _, _, _ = ambiente
+    email_cadastrado = "Foo@X.com"
+    _cadastrar(client, email=email_cadastrado, username="foo_maiusculo")
+
+    _errar_senha(client, vezes=10, email=email_cadastrado, prefixo_ip=90)
+
+    minusculas = _login(
+        client, email="foo@x.com", senha=SENHA, ip="203.0.113.90"
+    )
+    _assert_429_de_conta(minusculas)
+    maiusculas = _login(
+        client, email="FOO@x.com", senha=SENHA, ip="203.0.113.91"
+    )
+    _assert_429_de_conta(maiusculas)
+
+
 def test_nenhum_log_tem_o_email(ambiente, caplog):
     client, _, _, _ = ambiente
     _cadastrar(client)
@@ -284,7 +301,7 @@ def test_chave_e_sha256_do_email_normalizado():
 
     limite_login.limpar()
     try:
-        limite_login.registrar_erro(" joao@EXAMPLE.COM ")
+        limite_login.registrar_erro(" Joao@EXAMPLE.COM ")
         esperado = hashlib.sha256("joao@example.com".encode("utf-8")).hexdigest()
         assert list(limite_login._tentativas) == [esperado]
     finally:

@@ -4,11 +4,12 @@ Contador em memória de propósito: a API roda em um único processo na EC2.
 Restart/deploy zera a contagem e, se um dia houver mais de um processo atendendo
 login, este contador precisa sair da memória para um armazenamento comum.
 
-A chave é o SHA-256 do e-mail já normalizado como no cadastro (espaços aparados
-e domínio canonicalizado pelo validador de e-mail). O endereço nunca é gravado
-nem vai para o log. Cada chave guarda só os instantes das senhas erradas dos
-últimos 15 minutos; com 10, a tentativa seguinte de login é bloqueada antes de
-conferir a senha. O mapa tem no máximo 50 mil chaves e descarta as mais velhas.
+A chave é o SHA-256 do e-mail validado e posto inteiro em minúsculas — espaços
+aparados e domínio canonicalizado antes — para que variações de maiúsculas da
+mesma conta compartilhem a contagem. O endereço nunca é gravado nem vai para o
+log. Cada chave guarda só os instantes das senhas erradas dos últimos 15
+minutos; com 10, a tentativa seguinte de login é bloqueada antes de conferir a
+senha. O mapa tem no máximo 50 mil chaves e descarta as mais velhas.
 """
 
 import hashlib
@@ -32,11 +33,13 @@ def _agora() -> float:
 
 
 def _normalizar_email(email: str) -> str:
-    """Mesma normalização que o `EmailStr` aplica no cadastro."""
+    """E-mail validado e posto inteiro em minúsculas para a chave da conta."""
     try:
-        return validate_email(email.strip(), check_deliverability=False).normalized
+        return validate_email(
+            email.strip(), check_deliverability=False
+        ).normalized.lower()
     except EmailNotValidError:
-        return email.strip()
+        return email.strip().lower()
 
 
 def _chave_email(email: str) -> str:

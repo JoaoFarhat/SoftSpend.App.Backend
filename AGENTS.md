@@ -652,8 +652,9 @@ A tentativa bloqueada não conta nem renova a janela; login certo e
 `POST /auth/senha/redefinir` com sucesso zeram. O contador fica em memória
 porque a API roda num único processo (restart/deploy zera; mais de um
 processo exigiria armazenamento comum), com `threading.Lock`, chave SHA-256
-do e-mail normalizado como no cadastro — nunca o e-mail — e no máximo 50 mil
-chaves, descartando as mais velhas. Testes em `tests/test_limite_login.py`.
+do e-mail validado e posto inteiro em minúsculas — nunca o e-mail — e no
+máximo 50 mil chaves, descartando as mais velhas. Testes em
+`tests/test_limite_login.py`.
 
 no app: ver `JoaoFarhat/SoftSpend`.
 
