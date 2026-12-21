@@ -47,7 +47,7 @@ FONTE = "PTAX"
 
 ERRO_MOEDA_INVALIDA = "moeda_invalida"
 ERRO_DATA_INVALIDA = "data_invalida"
-ERRO_SEM_COTACAO = "sem_cotacao"
+ERRO_COTACAO_INDISPONIVEL = "cotacao_indisponivel"
 ERRO_BANCO_CENTRAL_INDISPONIVEL = "banco_central_indisponivel"
 
 
@@ -59,7 +59,7 @@ class CotacaoInvalida(Exception):
         self.codigo = codigo
 
 
-class SemCotacao(Exception):
+class CotacaoIndisponivel(Exception):
     pass
 
 
@@ -258,7 +258,7 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
         if _dia_gravado(db, dia):
             # O arquivo do dia já está aqui e não tem a moeda.
             gravar_marcas()
-            raise SemCotacao()
+            raise CotacaoIndisponivel()
         recente = dia >= hoje - timedelta(days=DIAS_SEM_MARCA)
         if recente and _recente_ainda_sem_boletim(dia):
             continue
@@ -281,11 +281,11 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
             ],
         )
         if moeda not in vendas:
-            raise SemCotacao()
+            raise CotacaoIndisponivel()
         return _Achada(dia, vendas[moeda])
 
     gravar_marcas()
-    raise SemCotacao()
+    raise CotacaoIndisponivel()
 
 
 def buscar_cotacao(
@@ -293,7 +293,7 @@ def buscar_cotacao(
 ) -> CotacaoResponse:
     """Venda do fechamento PTAX do último dia útil com boletim até `data`.
 
-    Erros: `CotacaoInvalida` (422), `SemCotacao` (404) e
+    Erros: `CotacaoInvalida` (422), `CotacaoIndisponivel` (404) e
     `BancoCentralIndisponivel` (503, sem gravar nada).
     """
     codigo = validar_moeda_cotacao(moeda)
@@ -304,7 +304,7 @@ def buscar_cotacao(
     cotacao = arredondar_cotacao(achada.venda)
     if cotacao <= 0:
         # Venda menor que 0,0000005 sumiria nas 6 casas.
-        raise SemCotacao()
+        raise CotacaoIndisponivel()
     return CotacaoResponse(
         moeda=codigo,
         cotacao=cotacao,
