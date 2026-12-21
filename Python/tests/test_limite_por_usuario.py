@@ -18,14 +18,22 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
-import dependencies
 import limiter as limiter_module
 
 SENHA = "Senha123!"
 
 
+def _segredos_de_teste(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "access-secret-com-pelo-menos-32-chars!!")
+    monkeypatch.setenv(
+        "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
+    )
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
+    _segredos_de_teste(monkeypatch)
+
     from database import Base, get_db
     from main import app
 
@@ -150,14 +158,18 @@ def _request(headers: dict | None = None) -> Request:
     )
 
 
-def _auth_service():
+@pytest.fixture
+def auth_service(monkeypatch):
+    _segredos_de_teste(monkeypatch)
+
     # Mesmo modulo que `get_current_user` (e a chave do limiter) usa — outros
     # testes reimportam `services.auth_service`.
+    import dependencies
+
     return dependencies.auth_service
 
 
-def test_chave_limite_sem_token_ou_invalido_cai_no_ip():
-    auth_service = _auth_service()
+def test_chave_limite_sem_token_ou_invalido_cai_no_ip(auth_service):
     agora = datetime.now(timezone.utc)
 
     def _token(exp: datetime, segredo: str) -> str:
@@ -196,8 +208,7 @@ def test_chave_limite_sem_token_ou_invalido_cai_no_ip():
     )
 
 
-def test_chave_limite_com_token_valido_vira_user_id():
-    auth_service = _auth_service()
+def test_chave_limite_com_token_valido_vira_user_id(auth_service):
     token = auth_service.criar_access_token("user-42")
 
     assert (
