@@ -51,7 +51,9 @@ def _quem_lancou(gasto: models.Gasto) -> str:
     conciliar com a conta de quem editou casaria o gasto com o cartão de
     outra pessoa. Para o dono, numa viagem só dele, é o próprio `user_id`.
     """
-    return gasto.criado_por or gasto.dia.ciclo.id_usuario
+    return acesso_ciclo.conta_que_lancou(
+        gasto.criado_por, gasto.dia.ciclo.id_usuario
+    )
 
 
 def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):

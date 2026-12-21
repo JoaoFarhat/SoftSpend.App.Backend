@@ -215,6 +215,92 @@ def test_gerar_outro_invalida_o_anterior(ambiente, viagem):
     assert _aceitar(ambiente, segundo).status_code == 200
 
 
+def test_gerar_apaga_vencidos_e_cancelados_ha_mais_de_30_dias(ambiente, viagem):
+    """A limpeza é da viagem do convite novo e não toca no convite usado."""
+    import models
+
+    v = viagem
+    outra = _viagem(ambiente, client_id="outra-viagem")["ciclo"]
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def convite(nome, ciclo_id, **campos):
+        base = {
+            "ciclo_id": ciclo_id,
+            "codigo_hmac": nome.ljust(64, "_"),
+            "criado_em": agora - timedelta(days=60),
+            "expires_at": agora + timedelta(days=1),
+        }
+        base.update(campos)
+        return models.CicloConvite(**base)
+
+    with ambiente.sessao() as s:
+        s.add_all([
+            convite(
+                "vencido-antigo",
+                v["ciclo"],
+                expires_at=agora - timedelta(days=31),
+            ),
+            convite(
+                "cancelado-antigo",
+                v["ciclo"],
+                cancelado_em=agora - timedelta(days=31),
+            ),
+            convite(
+                "vencido-recente",
+                v["ciclo"],
+                expires_at=agora - timedelta(days=29),
+            ),
+            convite(
+                "cancelado-recente",
+                v["ciclo"],
+                cancelado_em=agora - timedelta(days=29),
+            ),
+            convite(
+                "cancelado-recente-vencido-antigo",
+                v["ciclo"],
+                expires_at=agora - timedelta(days=40),
+                cancelado_em=agora - timedelta(days=1),
+            ),
+            convite(
+                "usado-antigo",
+                v["ciclo"],
+                expires_at=agora - timedelta(days=53),
+                usado_por=CONVIDADO,
+                usado_em=agora - timedelta(days=55),
+            ),
+            convite(
+                "vencido-de-outra-viagem",
+                outra,
+                expires_at=agora - timedelta(days=31),
+            ),
+        ])
+        s.commit()
+
+    _gerar(ambiente, v["ciclo"])
+
+    with ambiente.sessao() as s:
+        hmacs = {
+            c.codigo_hmac
+            for c in s.query(models.CicloConvite).filter_by(ciclo_id=v["ciclo"])
+        }
+        hmacs_outra = {
+            c.codigo_hmac
+            for c in s.query(models.CicloConvite).filter_by(ciclo_id=outra)
+        }
+
+    assert len(hmacs) == 5  # os 4 preservados + o código novo
+    for nome in ("vencido-antigo", "cancelado-antigo"):
+        assert not any(h.startswith(nome) for h in hmacs)
+    for nome in (
+        "vencido-recente",
+        "cancelado-recente",
+        "cancelado-recente-vencido-antigo",
+        "usado-antigo",
+    ):
+        assert any(h.startswith(nome) for h in hmacs)
+    assert hmacs_outra == {"vencido-de-outra-viagem".ljust(64, "_")}
+
+
 def test_aceitar_duas_vezes_devolve_200_sem_duplicar(ambiente, viagem):
     v = viagem
     codigo = _gerar(ambiente, v["ciclo"])

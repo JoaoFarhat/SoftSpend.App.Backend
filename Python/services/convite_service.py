@@ -4,7 +4,9 @@
   vale 7 dias e uma entrada. O banco guarda só o HMAC-SHA256 dele
   (`ciclo_convites.codigo_hmac`, único); o texto só sai na resposta do `POST`
   e nunca vai para log.
-- Gerar outro cancela o anterior (todos os abertos da viagem).
+- Gerar outro cancela o anterior (todos os abertos da viagem) e apaga os
+  vencidos ou cancelados há mais de 30 dias; o usado fica para reconhecer o
+  reenvio de quem já entrou.
 - Errado, vencido, usado e cancelado: o mesmo `400 invalid_invite_code`.
 - Reenvio de quem já entrou com este código (resposta perdida) devolve a
   viagem; quem já é dono ou convidado também recebe a viagem, sem gastar o
@@ -34,6 +36,7 @@ from services import acesso_ciclo, assinatura_service, auth_service, ciclo_servi
 ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 TAMANHO_CODIGO = 8
 VALIDADE = timedelta(days=7)
+RETENCAO_ENCERRADOS = timedelta(days=30)
 MAX_CONVIDADOS = 5
 
 ERRO_CODIGO = "invalid_invite_code"
@@ -100,6 +103,11 @@ def gerar(
         raise assinatura_service.AssinaturaNecessaria()
     # A viagem travada serializa dois "gerar" ao mesmo tempo: sobra um aberto.
     _travar_viagem(db, ciclo_id, user_id)
+    # Antes de cancelar os abertos: o vencido antigo sai pelo vencimento, não
+    # ganha mais 30 dias por ter sido cancelado neste pedido.
+    participante_repository.apagar_convites_encerrados(
+        db, ciclo_id, agora - RETENCAO_ENCERRADOS
+    )
     participante_repository.cancelar_convites_abertos(db, ciclo_id, agora)
     expira_em = agora + VALIDADE
     for _ in range(5):

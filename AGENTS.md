@@ -245,7 +245,9 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
 - Convite (`services/convite_service.py`, `controllers/convite_controller.py`):
   `POST /ciclos/{id}/convites` (dono, com assinatura; `201 {codigo,
   expira_em}`) sorteia 8 caracteres sem 0/O/1/I, válidos 7 dias e uma
-  entrada, e cancela os abertos; `DELETE /ciclos/{id}/convites` (dono, sem
+  entrada, cancela os abertos e apaga os vencidos/cancelados sem uso há mais
+  de 30 dias naquela viagem (o usado fica para o reenvio);
+  `DELETE /ciclos/{id}/convites` (dono, sem
   exigir assinatura — desvio deliberado da tarefa, é proteção contra código
   vazado) cancela. O banco guarda só o HMAC
   (`REFRESH_TOKEN_SECRET_KEY`); o código nunca vai para log.
@@ -266,8 +268,9 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
   "sem participantes"); `GastoResponse`, `lancado_por`
   (`criado_por`; nulo = gasto antigo ou conta apagada).
 - `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
-  (vazio = dono), não quem editou — no gasto, na prévia da fatura e na volta
-  em lote. A prévia com `ciclo_id` aceita convidado e olha só os gastos dele;
+  (`acesso_ciclo.conta_que_lancou`: `criado_por`, vazio = dono), não quem
+  editou — no gasto, na prévia da fatura e na volta em lote. A prévia com
+  `ciclo_id` aceita convidado e olha só os gastos dele;
   confirmar e apagar vínculo seguem só do dono da transação. Nota do
   convidado vai para `comprovantes/<dono>/`.
 - Participante apagado perde o acesso no pedido seguinte; conta do convidado

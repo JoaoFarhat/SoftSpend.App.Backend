@@ -15,6 +15,10 @@ participação pela mesma `_participa`.
 O que só o dono faz (editar e apagar a viagem, criar e apagar dias) passa
 por `exigir_dono`: sem acesso 404, convidado 403.
 
+`conta_que_lancou` guarda a regra única da conciliação: o gasto casa com os
+cartões de quem o lançou (`criado_por`); vazio (gasto antigo ou conta
+apagada), com os do dono da viagem.
+
 Fora daqui de propósito: o resumo (`GET /usuario/ciclos/resumo`) e a busca
 por `client_id` de viagem continuam só nas viagens próprias
 (`ciclos.id_usuario`) — são "as minhas viagens", não conferência de acesso.
@@ -31,6 +35,11 @@ CONVIDADO = "convidado"
 
 # Mensagem do 403 de quem é convidado e tenta mexer na viagem em si.
 SO_O_DONO = "Só quem criou a viagem pode fazer isso"
+
+
+def conta_que_lancou(criado_por: str | None, dono_da_viagem: str) -> str:
+    """Conta cujos cartões conciliam o gasto: quem lançou (vazio = dono)."""
+    return criado_por or dono_da_viagem
 
 
 def _participa(user_id: str):

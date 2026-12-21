@@ -100,7 +100,7 @@ def marcar_previa(
         for dia, _ in dias
         for gasto in dia.gastos
         if gasto.open_finance_match is None
-        and (gasto.criado_por or dono) == user_id
+        and acesso_ciclo.conta_que_lancou(gasto.criado_por, dono) == user_id
     ]
 
     pares: dict[int, list] = {}

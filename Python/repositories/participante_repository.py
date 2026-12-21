@@ -5,6 +5,7 @@ Só consultas; quem decide acesso continua sendo `services/acesso_ciclo.py`.
 
 from datetime import datetime
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 import models
@@ -103,6 +104,30 @@ def cancelar_convites_abertos(db: Session, ciclo_id: int, agora: datetime) -> in
             models.CicloConvite.cancelado_em.is_(None),
         )
         .update({models.CicloConvite.cancelado_em: agora}, synchronize_session=False)
+    )
+
+
+def apagar_convites_encerrados(db: Session, ciclo_id: int, antes_de: datetime) -> int:
+    """Apaga os não usados da viagem, vencidos ou cancelados antes de `antes_de`.
+
+    Para o cancelado vale a data do cancelamento, mesmo que o vencimento
+    fosse mais antigo: é ela que marca há quanto tempo o convite encerrou.
+    O usado fica — é ele que reconhece o reenvio de quem já entrou.
+    """
+    return (
+        db.query(models.CicloConvite)
+        .filter(
+            models.CicloConvite.ciclo_id == ciclo_id,
+            models.CicloConvite.usado_em.is_(None),
+            or_(
+                models.CicloConvite.cancelado_em < antes_de,
+                and_(
+                    models.CicloConvite.cancelado_em.is_(None),
+                    models.CicloConvite.expires_at < antes_de,
+                ),
+            ),
+        )
+        .delete(synchronize_session=False)
     )
 
 

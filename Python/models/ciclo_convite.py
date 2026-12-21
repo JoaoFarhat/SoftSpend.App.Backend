@@ -1,8 +1,9 @@
 """Código de convite de uma viagem (`docs/viagem-compartilhada.md` §8, regra 5).
 
 O banco guarda só o HMAC do código (`codigo_hmac`, único), nunca o texto.
-Uma linha por código gerado; a linha fica depois de usada, vencida ou
-cancelada, para o reenvio de quem já entrou continuar reconhecido.
+Uma linha por código gerado. A linha usada fica para o reenvio de quem já
+entrou continuar reconhecido; a vencida ou cancelada sem uso é apagada depois
+de 30 dias, na próxima geração de código daquela viagem.
 
 - usado: `usado_em` preenchido (`usado_por` vira NULL se a conta for
   apagada, por isso o uso é marcado pela data, não pela conta);

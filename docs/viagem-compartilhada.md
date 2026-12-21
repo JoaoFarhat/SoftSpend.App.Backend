@@ -80,16 +80,18 @@ aplica; nos testes, só com `PRAGMA foreign_keys=ON`.
   (`comprovantes/<dono>/`): é da viagem, continua lá se o convidado sair ou
   apagar a conta, e é a única pasta que o pacote ZIP aceita
   (`docs/pacote-zip.md`).
-- `gasto_service` concilia cada gasto com a conta de **quem lançou**
-  (`criado_por`, ou o dono se vazio), não com a de quem editou: o convidado
-  editando o gasto do dono não casa esse gasto com o cartão do convidado.
+- `gasto_service` concilia cada gasto com a conta de **quem lançou**, não
+  com a de quem editou: o convidado editando o gasto do dono não casa esse
+  gasto com o cartão do convidado. A regra `criado_por`, ou o dono se vazio,
+  está no helper único `acesso_ciclo.conta_que_lancou`, usado também na
+  prévia da fatura.
 - `open_finance_repository.listar_gastos_sem_match` usa o mesmo critério na
   conciliação em lote: a fatura do dono não casa com gasto do convidado e a
   do convidado não casa com gasto do dono.
 - `POST /api/faturas/ler` com `ciclo_id` aceita dono e convidado. O
-  `fatura_service.marcar_previa` também olha só os gastos de quem pediu
-  (`criado_por`, ou o dono se vazio); quem não participa recebe 404 antes da
-  leitura do arquivo.
+  `fatura_service.marcar_previa` também olha só os gastos de quem pediu,
+  pelo mesmo `acesso_ciclo.conta_que_lancou`; quem não participa recebe 404
+  antes da leitura do arquivo.
 - Confirmar e apagar vínculo seguem só para o dono da **transação** (o filtro
   de `buscar_match`), nas rotas de Open Finance e de fatura. Participar da
   viagem não dá acesso ao vínculo do cartão de outra pessoa.
@@ -138,10 +140,12 @@ banco, `PRAGMA foreign_keys=ON`):
 CASCADE`, indexada), `codigo_hmac` (`String(64)`, único
 `uix_ciclo_convite_codigo_hmac`), `criado_em`, `expires_at`, `usado_por` (FK
 `users.id` `ON DELETE SET NULL`, indexada), `usado_em`, `cancelado_em`. Datas
-em UTC sem fuso. A linha fica depois de usada, vencida ou cancelada: é ela que
-reconhece o reenvio de quem já entrou. O uso é marcado por `usado_em` (não
-por `usado_por`, que vira NULL se a conta for apagada). O downgrade apaga a
-tabela; quem já entrou continua em `ciclo_participantes`.
+em UTC sem fuso. A linha usada fica: é ela que reconhece o reenvio de quem já
+entrou. A vencida ou cancelada sem uso é apagada depois de 30 dias na próxima
+geração de código daquela viagem — para o cancelado vale a data do
+cancelamento, mesmo que o vencimento seja mais antigo. O uso é marcado por
+`usado_em` (não por `usado_por`, que vira NULL se a conta for apagada). O
+downgrade apaga a tabela; quem já entrou continua em `ciclo_participantes`.
 
 ### 8.2 O código
 
@@ -152,7 +156,10 @@ tabela; quem já entrou continua em `ciclo_participantes`.
   código)`. O texto só existe na resposta do `POST`; nenhuma linha de log o
   leva (os logs de erro levam só o `detail`, e o corpo do pedido nunca é
   logado).
-- Vale 7 dias e uma entrada. Gerar outro cancela todos os abertos da viagem.
+- Vale 7 dias e uma entrada. Gerar outro cancela todos os abertos da viagem
+  e, antes disso, apaga os vencidos ou cancelados sem uso há mais de 30 dias
+  (a ordem impede que o vencido antigo ganhe mais 30 dias ao ser cancelado
+  neste pedido).
 
 ### 8.3 Rotas
 
@@ -232,6 +239,8 @@ mesmo filtro. Sem o parâmetro, nada mudou.
   `papel`, `participantes` e `lancado_por`;
 - errado, fora do formato, vencido, usado, cancelado e o anterior a um novo
   dão o mesmo 400, sem participante novo;
+- gerar apaga só os vencidos/cancelados sem uso há mais de 30 dias daquela
+  viagem, mantendo os recentes, os usados e os de outra viagem;
 - aceitar duas vezes e dois aceites simultâneos da mesma conta: 200 sem
   duplicar; de contas diferentes, só um entra;
 - sexto convidado 409 sem gastar o código (vale depois que alguém sai);
