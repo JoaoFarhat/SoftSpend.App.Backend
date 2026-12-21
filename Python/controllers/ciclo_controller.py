@@ -1,3 +1,5 @@
+import logging
+import time
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
@@ -5,9 +7,12 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
-from dtos.ciclo import CicloResponse, CicloRequest
-from services import ciclo_service, export_service
+from dtos.ciclo import CicloResponse, CicloRequest, RelatorioEmailRequest
+from repositories import auth_repository
+from services import ciclo_service, email_service, export_service, limite_email
 from limiter import limiter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -151,6 +156,80 @@ def exportar_ciclo(
             "Content-Length": str(len(conteudo)),
         },
     )
+
+
+ERRO_EMAIL_INDISPONIVEL = "email_unavailable"
+ERRO_EMAIL_FALHOU = "email_send_failed"
+ERRO_ANEXO_GRANDE = "anexo_grande_demais"
+
+
+@router.post(
+    "/ciclos/{ciclo_id}/export/email",
+    status_code=204,
+    dependencies=[Depends(exigir_assinatura)],
+)
+@limiter.limit("5/minute")
+def enviar_relatorio_por_email(
+    request: Request,
+    ciclo_id: int,
+    corpo: RelatorioEmailRequest,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Envia o relatorio do ciclo (PDF sem links ou CSV) para um e-mail.
+
+    `docs/relatorio-por-email.md`. Sincrono pelo mesmo motivo do export
+    (ReportLab, boto3). O destinatario nunca vai para o log.
+    """
+    if not email_service.relatorio_habilitado():
+        raise HTTPException(status_code=503, detail=ERRO_EMAIL_INDISPONIVEL)
+
+    ciclo = ciclo_service.get_user_ciclo_by_id(db, ciclo_id, user_id)
+    if not ciclo:
+        raise HTTPException(status_code=404, detail="Ciclo não encontrado")
+    usuario = auth_repository.buscar_por_id(db, user_id)
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario nao encontrado")
+
+    if corpo.formato == "csv":
+        anexo = export_service.gerar_csv(ciclo)
+        tipo = "text/csv"
+    else:
+        anexo = export_service.gerar_pdf(ciclo, links=False)
+        tipo = "application/pdf"
+    if len(anexo) > email_service.RELATORIO_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=ERRO_ANEXO_GRANDE)
+
+    # Tudo o que o e-mail precisa sai do ORM antes do commit da cota, que
+    # expira os objetos carregados.
+    dados = {
+        "para": str(corpo.email),
+        "responder_para": usuario.email,
+        "nome": usuario.nome,
+        "titulo": ciclo.titulo,
+        "periodo": ciclo.periodo,
+        "anexo": anexo,
+        "nome_anexo": export_service.nome_arquivo(ciclo, corpo.formato),
+        "tipo_anexo": tipo,
+    }
+    ciclo_id_log = ciclo.id
+
+    dia = limite_email.contar(db, user_id)
+    inicio = time.monotonic()
+    try:
+        email_service.enviar_relatorio(**dados)
+    except email_service.FalhaEnvioEmail:
+        limite_email.devolver(db, user_id, dia)
+        raise HTTPException(status_code=503, detail=ERRO_EMAIL_FALHOU)
+
+    logger.info(
+        "Relatorio enviado por e-mail: ciclo %s, %s, %d bytes, %.1f s",
+        ciclo_id_log,
+        corpo.formato,
+        len(anexo),
+        time.monotonic() - inicio,
+    )
+    return Response(status_code=204)
 
 
 @router.delete("/ciclos/{ciclo_id}", status_code=204)

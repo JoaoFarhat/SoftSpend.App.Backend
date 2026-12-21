@@ -114,6 +114,41 @@ Cadeia de migrations:
     responde 500 com `Table 'softspend.pluggy_eventos' doesn't exist` (o
     Pluggy reenvia) e o worker só loga o erro. Só importa com
     `OPEN_FINANCE_ENABLED=true`. O downgrade apaga a tabela.
+18. `f4a6c8e0b2d4` — tabela `uso_email` (teto diário do relatório por
+    e-mail: uma linha por (`escopo`, `dia` UTC), escopo = id da conta ou
+    `geral`, sem FK). Sem ela, `POST /ciclos/{id}/export/email` com a chave
+    ligada falha com `Table 'softspend.uso_email' doesn't exist`. O
+    downgrade apaga a tabela.
+
+## Relatório por e-mail (servidor)
+
+Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
+(`{"email", "formato": "pdf"|"csv"}`; login, `exigir_assinatura`,
+`5/minute`, handler síncrono) manda o relatório como anexo pelo SES.
+
+- `RelatorioEmailRequest`: `EmailStr` só ASCII, sem `Nome <...>`, um
+  destinatário, `extra="forbid"`; senão 422. Ciclo de outro usuário 404.
+- Anexo: CSV = `gerar_csv` (bytes do export); PDF = `gerar_pdf(ciclo,
+  links=False)` — miniatura sem o link "original" e sem assinar URL.
+  Acima de 10 MB (`email_service.RELATORIO_MAX_BYTES`): `413
+  anexo_grande_demais`, sem SES e sem gastar vaga.
+- `email_service.enviar_relatorio`: `EmailMessage` (política SMTP) com
+  `text/plain` e o anexo, enviado como `Content.Raw` (precisa de
+  `ses:SendRawEmail`), `Reply-To` = e-mail da conta, assunto "Relatório da
+  viagem <título>". Nome/título/período em uma linha (`_linha_unica`).
+  **Lança** `FalhaEnvioEmail`: a rota devolve a vaga e responde `503
+  email_send_failed`.
+- `services/limite_email.py` (molde do `limite_ia.py`, tabela `uso_email`):
+  `EMAIL_RELATORIO_LIMITE_DIARIO` (10, por conta) e
+  `EMAIL_RELATORIO_LIMITE_GERAL` (200, servidor), `0` desliga; `429
+  daily_email_limit` / `global_email_limit`. Conta travada antes do
+  `geral`; recusa do `geral` desfaz as duas. Excluir a conta apaga as
+  linhas dela (`auth_repository.excluir_usuario_por_id`).
+- `EMAIL_RELATORIO_ENABLED` (lida a cada pedido, só `true`) mais
+  `EMAIL_REMETENTE`: senão `503 email_unavailable`. `GET /api/features`
+  devolve `email_relatorio` com o mesmo valor.
+- Log só com id do ciclo, formato, bytes e tempo (ou o `Error.Code` do
+  SES); nunca o destinatário. Testes em `tests/test_export_email.py`.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -643,6 +678,8 @@ E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 | `EMAIL_REMETENTE` | — | **Obrigatória** para o "Esqueci minha senha"; ex. `SoftSpend <nao-responda@softspend.com.br>`. O domínio precisa estar verificado no SES (e a conta fora do sandbox para mandar a qualquer endereço) |
 | `SES_REGION` | `us-east-1` | Região do SES |
 | `SES_ACCESS_KEY_ID` / `SES_SECRET_ACCESS_KEY` | — | Opcionais; sem elas vale a cadeia padrão do boto3 (role da EC2) |
+| `EMAIL_RELATORIO_ENABLED` | `false` | Só `true` liga o relatório por e-mail (`docs/relatorio-por-email.md`); a role precisa de `ses:SendRawEmail` |
+| `EMAIL_RELATORIO_LIMITE_DIARIO` / `EMAIL_RELATORIO_LIMITE_GERAL` | `10` / `200` | Envios por conta e do servidor por dia UTC; `0` desliga |
 
 ## TLS/HTTPS
 

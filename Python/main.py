@@ -31,7 +31,12 @@ from middlewares import (
     rate_limit_exceeded_handler,
     setup_exception_handlers,
 )
-from services import comprovante_cleanup, export_service, pluggy_eventos_service
+from services import (
+    comprovante_cleanup,
+    email_service,
+    export_service,
+    pluggy_eventos_service,
+)
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -108,7 +113,12 @@ setup_exception_handlers(app)
 
 @app.get("/api/features")
 def features():
-    return {"open_finance": OPEN_FINANCE_ENABLED}
+    return {
+        "open_finance": OPEN_FINANCE_ENABLED,
+        # Lida a cada pedido: ligar/desligar o envio não exige reinício
+        # (docs/relatorio-por-email.md). Só `true` com `EMAIL_REMETENTE`.
+        "email_relatorio": email_service.relatorio_habilitado(),
+    }
 
 
 def _healthcheck_local(request: Request) -> bool:
