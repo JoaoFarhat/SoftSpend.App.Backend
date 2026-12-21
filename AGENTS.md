@@ -122,9 +122,10 @@ Cadeia de migrations:
     'assinaturas.loja'`. O downgrade apaga só os dados do Google.
 16. `e6a8c1d4b7f0` — teto diário de IA persistente: tabela `uso_ia` com uma
     linha por (`usuario_id`, `tipo`, `dia` UTC), chave primária composta e
-    FK para `users` com `ON DELETE CASCADE`. Sem ela, `POST /gastos/extrair`
-    e `POST /api/faturas/ler` com PDF falham no primeiro uso da IA. O
-    downgrade derruba a tabela.
+    FK para `users` com `ON DELETE CASCADE`. Sem ela, a reserva de cota de
+    `POST /gastos/extrair` e `POST /api/faturas/ler` com PDF falha antes da
+    chamada à IA com `Table 'softspend.uso_ia' doesn't exist`. O downgrade
+    derruba a tabela.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
