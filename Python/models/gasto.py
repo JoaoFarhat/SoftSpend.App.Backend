@@ -19,6 +19,9 @@ class Gasto(Base):
     moeda_original = Column(String(3), nullable=True)
     valor_original = Column(Numeric(12, 2), nullable=True)
     cotacao = Column(Numeric(14, 6), nullable=True)
+    # Quem pagou: PROPRIO (entra no "a reembolsar"), EMPRESA ou
+    # ADIANTAMENTO; vazio é "não informado". Migration f7a9c3e1b5d4.
+    pago_por = Column(String(12), nullable=True)
 
     dia = relationship("Dia", back_populates="gastos")
     open_finance_match = relationship(

@@ -41,6 +41,11 @@ from reportlab.platypus import (
 )
 
 import models
+from dtos.tipos import (
+    PAGO_POR_ADIANTAMENTO,
+    PAGO_POR_EMPRESA,
+    PAGO_POR_PROPRIO,
+)
 from services import storage_service
 from services.dia_calendario import data_do_dia
 
@@ -68,6 +73,21 @@ ROTULOS_CATEGORIA = {
     "OUTROS": "Outros",
 }
 
+# Rótulos pt-BR da marca de quem pagou. O valor cru (`PROPRIO`…) fica no
+# JSON da API; o relatório é para o financeiro ler.
+ROTULOS_PAGO_POR = {
+    PAGO_POR_PROPRIO: "Do próprio bolso",
+    PAGO_POR_EMPRESA: "Cartão da empresa",
+    PAGO_POR_ADIANTAMENTO: "Adiantamento",
+}
+ORDEM_PAGO_POR = (
+    "Do próprio bolso",
+    "Cartão da empresa",
+    "Adiantamento",
+    "Não informado",
+)
+ROTULO_NAO_INFORMADO = "Não informado"
+
 
 def _agora_brasil() -> datetime:
     return datetime.now(timezone.utc).astimezone(FUSO_BRASIL)
@@ -76,6 +96,30 @@ def _agora_brasil() -> datetime:
 def _rotulo_categoria(categoria) -> str:
     nome = getattr(categoria, "name", None) or str(categoria or "")
     return ROTULOS_CATEGORIA.get(nome, nome.title() if nome else "-")
+
+
+def _rotulo_pago_por(pago_por: str | None) -> str | None:
+    return ROTULOS_PAGO_POR.get(pago_por) if pago_por else None
+
+
+def _gastos_da_viagem(ciclo: models.Ciclo):
+    for dia in _dias_ordenados(ciclo):
+        yield from _gastos_do_dia(dia)
+
+
+def _tem_pago_por(ciclo: models.Ciclo) -> bool:
+    return any(gasto.pago_por for gasto in _gastos_da_viagem(ciclo))
+
+
+def _total_a_reembolsar(ciclo: models.Ciclo) -> Decimal:
+    return sum(
+        (
+            Decimal(gasto.valor or 0)
+            for gasto in _gastos_da_viagem(ciclo)
+            if gasto.pago_por == PAGO_POR_PROPRIO
+        ),
+        Decimal("0.00"),
+    )
 
 
 SIMBOLOS_MOEDA = {
@@ -232,17 +276,22 @@ def gerar_csv(
     """
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";", quoting=csv.QUOTE_MINIMAL)
+    tem_marca = _tem_pago_por(ciclo)
 
     writer.writerow(["Ciclo", _celula_csv(ciclo.titulo)])
     writer.writerow(["Período", _celula_csv(ciclo.periodo)])
     writer.writerow(["Valor total", _valor_csv(ciclo.valor_total)])
     writer.writerow(["Gasto total", _valor_csv(ciclo.gasto_total)])
+    if tem_marca:
+        writer.writerow(["A reembolsar", _valor_csv(_total_a_reembolsar(ciclo))])
     writer.writerow(["Diária", _valor_csv(ciclo.diaria)])
     writer.writerow([])
     cabecalho = [
         "Data", "Saldo do dia", "Título", "Categoria", "Valor", "Tem comprovante",
         "Moeda", "Valor original", "Cotação",
     ]
+    if tem_marca:
+        cabecalho.append("Pago por")
     if arquivos_zip is not None:
         cabecalho.append("Arquivo do comprovante")
     writer.writerow(cabecalho)
@@ -258,6 +307,8 @@ def gerar_csv(
                 _valor_csv(gasto.valor),
                 "sim" if gasto.comprovante_key else "não",
             ] + _campos_moeda_csv(gasto)
+            if tem_marca:
+                linha.append(_rotulo_pago_por(gasto.pago_por) or "")
             if arquivos_zip is not None:
                 linha.append(_arquivo_no_pacote(gasto, arquivos_zip))
             writer.writerow(linha)
@@ -286,6 +337,22 @@ def _baixar_thumbs(ciclo: models.Ciclo, so_estas: set[str] | None = None) -> dic
         resultados = pool.map(storage_service.carregar_thumb, keys)
 
     return {key: dados for key, dados in zip(keys, resultados) if dados}
+
+
+def _celula_categoria(
+    gasto: models.Gasto, estilos, com_marca_na_viagem: bool = False
+) -> Paragraph:
+    rotulo = _rotulo_categoria(gasto.categoria)
+    pago_por = _rotulo_pago_por(gasto.pago_por)
+    if not pago_por:
+        if not com_marca_na_viagem:
+            return Paragraph(rotulo, estilos["celula"])
+        pago_por = ROTULO_NAO_INFORMADO
+    return Paragraph(
+        f"{escape(rotulo)}<br/>"
+        f'<font size="6" color="#666666">{escape(pago_por)}</font>',
+        estilos["celula"],
+    )
 
 
 def _celula_valor(gasto: models.Gasto, estilos) -> Paragraph:
@@ -371,14 +438,25 @@ def _estilos():
     }
 
 
-def _tabela_resumo(ciclo: models.Ciclo, total_gastos: int, estilos) -> Table:
-    dados = [[
+def _tabela_resumo(
+    ciclo: models.Ciclo,
+    total_gastos: int,
+    estilos,
+    a_reembolsar: Decimal | None = None,
+) -> Table:
+    quadros = [
         Paragraph("<b>Total de gastos</b><br/>" + _moeda(ciclo.gasto_total), estilos["celula"]),
         Paragraph(f"<b>Quantidade</b><br/>{total_gastos}", estilos["celula"]),
         Paragraph("<b>Valor previsto</b><br/>" + _moeda(ciclo.valor_total), estilos["celula"]),
         Paragraph("<b>Diária</b><br/>" + _moeda(ciclo.diaria), estilos["celula"]),
-    ]]
-    tabela = Table(dados, colWidths=[45 * mm] * 4)
+    ]
+    if a_reembolsar is not None:
+        quadros.append(
+            Paragraph("<b>A reembolsar</b><br/>" + _moeda(a_reembolsar), estilos["celula"])
+        )
+    dados = [quadros]
+    largura = 45 * mm if len(quadros) == 4 else 36 * mm
+    tabela = Table(dados, colWidths=[largura] * len(quadros))
     tabela.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F4F6F5")),
         ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#DDDDDD")),
@@ -428,8 +506,10 @@ def gerar_pdf(
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]
 
+    tem_marca = _tem_pago_por(ciclo)
     indice = 0
     totais_categoria: dict[str, Decimal] = {}
+    totais_pago_por: dict[str, Decimal] = {}
 
     for dia in _dias_ordenados(ciclo):
         gastos = _gastos_do_dia(dia)
@@ -453,15 +533,21 @@ def gerar_pdf(
         for gasto in gastos:
             indice += 1
             rotulo = _rotulo_categoria(gasto.categoria)
-            totais_categoria[rotulo] = totais_categoria.get(rotulo, Decimal(0)) + Decimal(
-                gasto.valor or 0
-            )
+            valor = Decimal(gasto.valor or 0)
+            totais_categoria[rotulo] = totais_categoria.get(rotulo, Decimal(0)) + valor
+            if tem_marca:
+                rotulo_pagamento = (
+                    _rotulo_pago_por(gasto.pago_por) or ROTULO_NAO_INFORMADO
+                )
+                totais_pago_por[rotulo_pagamento] = (
+                    totais_pago_por.get(rotulo_pagamento, Decimal(0)) + valor
+                )
 
             linhas.append([
                 Paragraph(str(indice), estilos["celula"]),
                 Paragraph(_data(data_do_dia(dia)), estilos["celula"]),
                 Paragraph(escape(gasto.titulo or "-"), estilos["celulaNegrito"]),
-                Paragraph(rotulo, estilos["celula"]),
+                _celula_categoria(gasto, estilos, tem_marca),
                 _celula_valor(gasto, estilos),
                 (
                     _celula_comprovante(gasto, thumbs, comprovantes, estilos)
@@ -485,7 +571,12 @@ def gerar_pdf(
             estilos["subtitulo"],
         ),
         Spacer(1, 8 * mm),
-        _tabela_resumo(ciclo, indice, estilos),
+        _tabela_resumo(
+            ciclo,
+            indice,
+            estilos,
+            _total_a_reembolsar(ciclo) if tem_marca else None,
+        ),
         Spacer(1, 6 * mm),
         tabela,
     ]
@@ -508,6 +599,31 @@ def gerar_pdf(
             ("ALIGN", (1, 0), (1, -1), "RIGHT"),
         ]))
         elementos += [Spacer(1, 6 * mm), Paragraph("<b>Total por categoria</b>", estilos["celula"]), Spacer(1, 2 * mm), tabela_resumo]
+
+    if totais_pago_por:
+        resumo = [[
+            Paragraph("<b>Quem pagou</b>", estilos["celula"]),
+            Paragraph("<b>Total</b>", estilos["valor"]),
+        ]]
+        for rotulo in ORDEM_PAGO_POR:
+            if rotulo in totais_pago_por:
+                resumo.append([
+                    Paragraph(rotulo, estilos["celula"]),
+                    Paragraph(_moeda(totais_pago_por[rotulo]), estilos["valor"]),
+                ])
+
+        tabela_pagamento = Table(resumo, colWidths=[100 * mm, 40 * mm])
+        tabela_pagamento.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#DDDDDD")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EDF3F1")),
+            ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ]))
+        elementos += [
+            Spacer(1, 6 * mm),
+            Paragraph("<b>Total por quem pagou</b>", estilos["celula"]),
+            Spacer(1, 2 * mm),
+            tabela_pagamento,
+        ]
 
     buffer = io.BytesIO()
     documento = SimpleDocTemplate(

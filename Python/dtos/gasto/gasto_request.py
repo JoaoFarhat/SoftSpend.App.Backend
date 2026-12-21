@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from enums.categoria_enum import Categoria
 from dtos.tipos import (
     MOEDA_PADRAO,
+    PAGO_POR_ACEITOS,
     arredondar_cotacao,
     arredondar_monetario,
     validador_monetario,
@@ -56,6 +57,9 @@ class GastoRequest(BaseModel):
     cotacao: Optional[Decimal] = Field(
         default=None, gt=0, max_digits=14, decimal_places=6
     )
+    # Quem pagou: PROPRIO, EMPRESA ou ADIANTAMENTO. Ausente/`null` é
+    # "não informado"; no PUT, sem a chave mantém e `null` limpa.
+    pago_por: Optional[str] = Field(default=None, max_length=12)
 
     _arredondar = validador_monetario("valor")
 
@@ -73,6 +77,15 @@ class GastoRequest(BaseModel):
     @classmethod
     def _arredondar_cotacao(cls, v):
         return None if v is None else arredondar_cotacao(v)
+
+    @field_validator("pago_por")
+    @classmethod
+    def _validar_pago_por(cls, v):
+        if v is None:
+            return None
+        if v not in PAGO_POR_ACEITOS:
+            raise ValueError("pago_por inválido")
+        return v
 
     @field_validator("titulo")
     @classmethod

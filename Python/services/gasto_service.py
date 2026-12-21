@@ -63,6 +63,7 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         moeda_original=gasto.moeda_original,
         valor_original=gasto.valor_original,
         cotacao=gasto.cotacao,
+        pago_por=gasto.pago_por,
     )
 
     try:
@@ -225,6 +226,11 @@ def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, use
         gasto.cotacao = gasto_request.cotacao
     else:
         _limpar_moeda_se_valor_nao_bate(gasto, gasto_request.valor)
+
+    # Como os campos de moeda: sem a chave (app antigo) mantém; com ela,
+    # inclusive `null`, regrava.
+    if "pago_por" in gasto_request.model_fields_set:
+        gasto.pago_por = gasto_request.pago_por
 
     gasto_repository.atualizar_gasto(db, gasto)
     open_finance_reconciliation_service.conciliar_gasto(db, gasto, user_id)
