@@ -16,6 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from controllers.paginacao import responder_pagina, validar_antes_de
 from database import get_db
@@ -190,9 +191,10 @@ def detalhar_fatura(
     fatura = open_finance_repository.buscar_fatura(db, user_id, fatura_id)
     if not fatura:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    fatura.transacoes = open_finance_repository.listar_transacoes_fatura(
+    transacoes = open_finance_repository.listar_transacoes_fatura(
         db, user_id, fatura_id
     )
+    set_committed_value(fatura, "transacoes", transacoes)
     return fatura
 
 

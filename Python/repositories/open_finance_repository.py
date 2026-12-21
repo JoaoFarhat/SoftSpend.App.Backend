@@ -243,9 +243,13 @@ def listar_transacoes(
     skip: int = 0,
     limit: int = 1000,
 ):
-    query = db.query(models.CreditCardTransaction).filter(
-        models.CreditCardTransaction.user_id == user_id,
-        models.CreditCardTransaction.cartao_id == cartao_id,
+    query = (
+        db.query(models.CreditCardTransaction)
+        .options(selectinload(models.CreditCardTransaction.open_finance_match))
+        .filter(
+            models.CreditCardTransaction.user_id == user_id,
+            models.CreditCardTransaction.cartao_id == cartao_id,
+        )
     )
     return paginar_desc(
         query,
@@ -279,6 +283,7 @@ def buscar_fatura(db: Session, user_id: str, fatura_id: int):
 def listar_transacoes_fatura(db: Session, user_id: str, fatura_id: int):
     return (
         db.query(models.CreditCardTransaction)
+        .options(selectinload(models.CreditCardTransaction.open_finance_match))
         .filter(
             models.CreditCardTransaction.user_id == user_id,
             models.CreditCardTransaction.fatura_id == fatura_id,
