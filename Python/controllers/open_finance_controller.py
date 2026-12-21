@@ -5,13 +5,13 @@ from typing import Any
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Body,
     Depends,
     Header,
     HTTPException,
     Request,
 )
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -28,7 +28,11 @@ from dtos.open_finance import (
 )
 from limiter import limiter
 from repositories import open_finance_repository
-from services import open_finance_reconciliation_service, open_finance_service
+from services import (
+    open_finance_reconciliation_service,
+    open_finance_service,
+    pluggy_eventos_service,
+)
 from services.open_finance_service import PluggyRequestError
 
 logger = logging.getLogger(__name__)
@@ -253,9 +257,15 @@ def _validar_webhook(x_pluggy_webhook_secret: str | None) -> None:
 @limiter.limit("120/minute")
 async def handle_pluggy_webhook(
     request: Request,
-    background_tasks: BackgroundTasks,
     x_pluggy_webhook_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
 ):
+    """Grava o evento e só responde 200 depois do commit.
+
+    O processamento fica com o worker de `pluggy_eventos_service`. Se a
+    gravação falhar, a resposta é 500 e o Pluggy reenvia; reenvio de evento
+    já gravado (mesmo `eventId`) responde 200 sem gravar de novo.
+    """
     _validar_webhook(x_pluggy_webhook_secret)
 
     corpo = await request.body()
@@ -268,5 +278,10 @@ async def handle_pluggy_webhook(
         return {"received": True, "ignored": "invalid_payload"}
 
     evento_dict: dict[str, Any] = evento.model_dump()
-    background_tasks.add_task(open_finance_service.processar_evento, evento_dict)
+    novo = await run_in_threadpool(
+        pluggy_eventos_service.registrar, db, evento_dict, corpo
+    )
+    if not novo:
+        return {"received": True, "duplicate": True}
+    pluggy_eventos_service.acordar()
     return {"received": True}

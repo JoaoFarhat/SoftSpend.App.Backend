@@ -1,6 +1,10 @@
+import logging
+
 from sqlalchemy.orm import Session, contains_eager, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 import models
+
+logger = logging.getLogger(__name__)
 
 
 def buscar_conexao_por_item(db: Session, item_id: str):
@@ -30,8 +34,13 @@ def upsert_conexao(
             provider="pluggy", item_id=item_id, user_id=user_id
         )
         db.add(conexao)
+    elif conexao.user_id != user_id:
+        logger.warning(
+            "Tentativa de trocar o dono de uma conexão do Open Finance recusada",
+            extra={"item_id": item_id},
+        )
+        raise ValueError("Conexão do Open Finance pertence a outro usuário")
 
-    conexao.user_id = user_id
     conexao.client_user_id = client_user_id
     conexao.institution_name = institution_name
     conexao.status = status
