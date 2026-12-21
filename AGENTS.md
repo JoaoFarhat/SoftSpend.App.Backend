@@ -124,6 +124,10 @@ Cadeia de migrations:
     `geral`, sem FK). Sem ela, `POST /ciclos/{id}/export/email` com a chave
     ligada falha com `Table 'softspend.uso_email' doesn't exist`. O
     downgrade apaga a tabela.
+20. `f7a9c3e1b5d4` — adiciona `gastos_dia.pago_por` (`String(12)` anulável).
+    Gastos antigos ficam `NULL` ("não informado"), sem backfill. Sem ela,
+    rotas de gasto e resumo da viagem falham com `Unknown column
+    'gastos_dia.pago_por'`. O downgrade só derruba a coluna.
 
 ## Relatório por e-mail (servidor)
 
@@ -172,6 +176,24 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
 - `valor` segue em reais e é o único que soma em saldo, `gasto_total`,
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
+
+## Quem pagou e a reembolsar (servidor)
+
+Spec: `docs/quem-pagou.md`. `gastos_dia.pago_por` é opcional e aceita só
+`PROPRIO`, `EMPRESA` ou `ADIANTAMENTO` (`PAGO_POR_ACEITOS` em
+`dtos/tipos.py`); outro valor é 422 e `NULL`/ausência é "não informado".
+`POST` sem o campo grava vazio e reenvio por `client_id` não muda a marca.
+No `PUT`, sem a chave `pago_por` o servidor mantém a gravada (app antigo);
+`null` limpa e valor aceito troca.
+
+`CicloResponse.a_reembolsar` soma o `valor` em reais dos gastos `PROPRIO`
+já carregados na resposta — nunca é contador gravado nem custa SELECT novo;
+gasto em moeda estrangeira entra pelo valor convertido. A marca não altera
+`saldo`, `gasto_total`, diária, teto da viagem nem conciliação. Relatório de
+viagem sem nenhuma marca sai como antes (CSV byte a byte); com alguma marca,
+o CSV ganha "A reembolsar" e "Pago por", e o PDF ganha o quadro do topo, a
+marca sob a categoria e "Total por quem pagou" com "Não informado" quando
+houver. Testes em `tests/test_quem_pagou.py`.
 
 ## Cotação do dia (servidor)
 

@@ -19,6 +19,7 @@ class GastoResponse(BaseModel):
     moeda_original: Optional[str] = None
     valor_original: Optional[Dinheiro] = None
     cotacao: Optional[Cotacao] = None
+    pago_por: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

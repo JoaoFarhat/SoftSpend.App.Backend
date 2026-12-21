@@ -357,6 +357,7 @@ def test_migrations_num_mysql_de_verdade(mysql):
     assert versao == _head_atual()
 
     _pluggy_eventos_com_skip_locked(mysql, config)
+    _pago_por_vai_e_volta(mysql, config)
 
 
 def _pluggy_eventos_com_skip_locked(mysql, config):
@@ -397,6 +398,36 @@ def _pluggy_eventos_com_skip_locked(mysql, config):
         assert primeiro != segundo
         a.rollback()
         b.rollback()
+
+
+def _pago_por_vai_e_volta(mysql, config):
+    """f7a9c3e1b5d4: a coluna desce e sobe; gasto anterior fica sem marca."""
+    command.downgrade(config, "f4a6c8e0b2d4")
+    colunas = {c["name"] for c in inspect(mysql).get_columns("gastos_dia")}
+    assert "pago_por" not in colunas
+
+    with mysql.begin() as conexao:
+        dia_id = conexao.execute(
+            text("SELECT id FROM dias WHERE client_id = 'h00'")
+        ).scalar_one()
+        conexao.execute(
+            text(
+                "INSERT INTO gastos_dia (client_id, dia_id, titulo, valor, categoria) "
+                "VALUES ('gasto-migracao', :dia_id, 'Café', 1.00, 'ALIMENTACAO')"
+            ),
+            {"dia_id": dia_id},
+        )
+
+    command.upgrade(config, "head")
+    coluna = next(
+        c for c in inspect(mysql).get_columns("gastos_dia") if c["name"] == "pago_por"
+    )
+    assert coluna["nullable"] is True
+    assert coluna["type"].length == 12
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT pago_por FROM gastos_dia WHERE client_id = 'gasto-migracao'")
+        ).scalar() is None
 
 
 def test_head_atual_e_uma_so_e_nao_e_pai_de_ninguem():

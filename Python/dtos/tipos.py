@@ -50,6 +50,15 @@ MOEDAS_ACEITAS = frozenset(
     }
 )
 
+# Marca de quem pagou o gasto. Vazio (NULL/ausência) significa "não
+# informado"; só PROPRIO entra no total "a reembolsar".
+PAGO_POR_PROPRIO = "PROPRIO"
+PAGO_POR_EMPRESA = "EMPRESA"
+PAGO_POR_ADIANTAMENTO = "ADIANTAMENTO"
+PAGO_POR_ACEITOS = frozenset(
+    {PAGO_POR_PROPRIO, PAGO_POR_EMPRESA, PAGO_POR_ADIANTAMENTO}
+)
+
 CASAS_COTACAO = Decimal("0.000001")
 
 
