@@ -16,9 +16,11 @@ banco e a pasta `Python/`; `main` só junta as três coisas e imprime.
 import ipaddress
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -103,6 +105,40 @@ def conferir_migracoes(ambiente: dict, sessao, pasta: Path) -> Resultado:
         nome,
         f"banco em {'/'.join(sorted(atuais))}, head é {'/'.join(sorted(heads))}",
     )
+
+
+DISCO_MINIMO_LIVRE_BYTES = 1024 ** 3
+
+
+def conferir_disco(ambiente: dict, sessao, pasta: Path) -> Resultado:
+    """O MySQL e os pacotes ZIP dividem o disco da EC2. A pasta dos pacotes
+    só é criada no primeiro envio; antes disso, a pasta acima já mede o
+    mesmo volume."""
+    nome = "disco"
+    pasta_zip = str(
+        ambiente.get("EXPORT_ZIP_PASTA")
+        or os.path.join(tempfile.gettempdir(), "softspend-pacotes")
+    )
+    alvo_zip = (
+        pasta_zip if os.path.exists(pasta_zip) else str(Path(pasta_zip).parent)
+    )
+    faltando = []
+    for alvo in ("/", alvo_zip):
+        try:
+            livre = shutil.disk_usage(alvo).free
+        except OSError as exc:
+            return Resultado(
+                False, nome, f"sem leitura de {alvo} ({type(exc).__name__})"
+            )
+        if livre < DISCO_MINIMO_LIVRE_BYTES:
+            faltando.append(
+                f"{livre / DISCO_MINIMO_LIVRE_BYTES:.1f} GB livres em {alvo}"
+            )
+    if faltando:
+        return Resultado(
+            False, nome, f"{'; '.join(faltando)} (mínimo 1 GB)"
+        )
+    return Resultado(True, nome, "1 GB ou mais livres nas duas pastas")
 
 
 def conferir_segredos_jwt(ambiente: dict, sessao, pasta: Path) -> Resultado:
@@ -515,6 +551,7 @@ def conferir_reinicio(ambiente: dict, sessao, pasta: Path) -> Resultado:
 CHECAGENS = (
     conferir_banco,
     conferir_migracoes,
+    conferir_disco,
     conferir_segredos_jwt,
     conferir_proxy,
     conferir_integracoes,

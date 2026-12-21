@@ -42,6 +42,28 @@ def test_privacidade_cita_anthropic_na_leitura_por_ia():
     assert "apagados em até 30 dias" in html
 
 
+def test_termos_cita_anthropic_na_leitura_por_ia():
+    html = (SITE / "termos.html").read_text(encoding="utf-8")
+    assert "serviço de IA da Anthropic (Claude)" in html
+    assert "serviço de IA do Google" not in html
+
+
+@pytest.mark.parametrize("pagina", ("privacidade", "termos"))
+def test_pagina_explica_viagem_compartilhada(pagina):
+    html = (SITE / f"{pagina}.html").read_text(encoding="utf-8")
+    assert "vê os gastos e as notas da viagem" in html
+    assert "fica na viagem mesmo se ele sair ou apagar a conta" in html
+
+
+def test_privacidade_explica_retencao_em_viagem_compartilhada():
+    html = (SITE / "privacidade.html").read_text(encoding="utf-8")
+    trecho = (
+        "exceto os que a lei nos obriga a guardar e os gastos e as notas "
+        "que você lançou como convidado em viagens compartilhadas"
+    )
+    assert html.count(trecho) == 2
+
+
 def test_nginx_serve_as_tres_paginas():
     conf = NGINX_CONF.read_text(encoding="utf-8")
     for pagina in PAGINAS:

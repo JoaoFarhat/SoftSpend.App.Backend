@@ -589,6 +589,142 @@ def test_get_faturas_lista_e_detalhe(ambiente):
     assert resposta.json()["transacoes"][0]["description"] == "CAFE"
 
 
+def test_get_faturas_limit_skip_cursor_e_chamada_sem_parametros(ambiente):
+    import models
+
+    session = ambiente.session
+    cartao = models.CreditCardAccount(
+        user_id=USER_A,
+        origem="FATURA",
+        account_id="fatura:cartao-paginacao",
+    )
+    session.add(cartao)
+    session.flush()
+
+    base = date(2024, 1, 1)
+    deslocamentos = [(i * 7) % 25 for i in range(25)]
+    for i, deslocamento in enumerate(deslocamentos):
+        session.add(
+            models.CreditCardBill(
+                cartao_id=cartao.id,
+                user_id=USER_A,
+                bill_id=f"fatura-teste-{i}",
+                due_date=_dt(base + timedelta(days=deslocamento)),
+            )
+        )
+    session.flush()
+    registros = [
+        (fatura.id, fatura.due_date)
+        for fatura in session.query(models.CreditCardBill).all()
+    ]
+    session.commit()
+    esperados = [
+        fatura_id
+        for fatura_id, _ in sorted(
+            registros, key=lambda par: (par[1], par[0]), reverse=True
+        )
+    ]
+    assert len(esperados) == 25
+
+    client = ambiente.como(USER_A)
+    primeira = client.get("/api/faturas", params={"limit": 10})
+    assert primeira.status_code == 200
+    ids_primeira = [fatura["id"] for fatura in primeira.json()]
+    assert ids_primeira == esperados[:10]
+    cursor = primeira.headers.get("X-Proximo-Antes-De")
+    assert cursor
+
+    segunda = client.get(
+        "/api/faturas", params={"limit": 10, "antes_de": cursor}
+    )
+    assert segunda.status_code == 200
+    ids_segunda = [fatura["id"] for fatura in segunda.json()]
+    assert ids_segunda == esperados[10:20]
+    cursor = segunda.headers.get("X-Proximo-Antes-De")
+    assert cursor
+
+    terceira = client.get(
+        "/api/faturas", params={"limit": 10, "antes_de": cursor}
+    )
+    assert terceira.status_code == 200
+    assert [fatura["id"] for fatura in terceira.json()] == esperados[20:]
+    assert len(terceira.json()) == 5
+    assert "X-Proximo-Antes-De" not in terceira.headers
+    assert ids_primeira + ids_segunda + [
+        fatura["id"] for fatura in terceira.json()
+    ] == esperados
+
+    com_skip = client.get("/api/faturas", params={"skip": 10, "limit": 10})
+    assert com_skip.status_code == 200
+    assert [fatura["id"] for fatura in com_skip.json()] == esperados[10:20]
+
+    pagina_cheia_final = client.get("/api/faturas", params={"limit": 25})
+    assert pagina_cheia_final.status_code == 200
+    assert len(pagina_cheia_final.json()) == 25
+    assert "X-Proximo-Antes-De" not in pagina_cheia_final.headers
+
+    sem_parametros = client.get("/api/faturas")
+    assert sem_parametros.status_code == 200
+    assert [fatura["id"] for fatura in sem_parametros.json()] == esperados
+    assert "X-Proximo-Antes-De" not in sem_parametros.headers
+
+
+def test_get_faturas_cursor_invalido_da_422(ambiente):
+    client = ambiente.como(USER_A)
+
+    resposta = client.get("/api/faturas", params={"antes_de": "nao-e-cursor"})
+
+    assert resposta.status_code == 422
+
+
+def test_get_faturas_cursor_nao_depende_da_linha_do_cursor(ambiente):
+    import models
+
+    session = ambiente.session
+    cartao = models.CreditCardAccount(
+        user_id=USER_A,
+        origem="FATURA",
+        account_id="fatura:cartao-cursor-apagado",
+    )
+    session.add(cartao)
+    session.flush()
+    for i in range(5):
+        session.add(
+            models.CreditCardBill(
+                cartao_id=cartao.id,
+                user_id=USER_A,
+                bill_id=f"fatura-cursor-apagado-{i}",
+                due_date=_dt(date(2024, 1, 1) + timedelta(days=i)),
+            )
+        )
+    session.flush()
+    esperados = [
+        fatura.id
+        for fatura in session.query(models.CreditCardBill)
+        .order_by(
+            models.CreditCardBill.due_date.desc(),
+            models.CreditCardBill.id.desc(),
+        )
+        .all()
+    ]
+    session.commit()
+
+    client = ambiente.como(USER_A)
+    primeira = client.get("/api/faturas", params={"limit": 2})
+    assert [fatura["id"] for fatura in primeira.json()] == esperados[:2]
+    cursor = primeira.headers["X-Proximo-Antes-De"]
+
+    apagada = session.get(models.CreditCardBill, esperados[1])
+    session.delete(apagada)
+    session.commit()
+
+    seguinte = client.get(
+        "/api/faturas", params={"limit": 2, "antes_de": cursor}
+    )
+    assert seguinte.status_code == 200
+    assert [fatura["id"] for fatura in seguinte.json()] == esperados[2:4]
+
+
 def test_fatura_de_outro_usuario_da_404(ambiente):
     client_a = ambiente.como(USER_A)
     detalhe = _gravar(

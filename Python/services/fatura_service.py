@@ -23,6 +23,7 @@ from database import transacional, unidade_de_trabalho
 from dtos.fatura import MAXIMO_COMPRAS, FaturaLida, MatchPrevia
 from dtos.open_finance import CreditCardBillResponse
 from repositories import open_finance_repository
+from repositories.paginacao import paginar_desc
 from services import open_finance_reconciliation_service
 from services.dia_calendario import data_do_dia
 from services.fatura_arquivo_service import (
@@ -488,11 +489,20 @@ def _query_importadas(session: Session, user_id: str):
     )
 
 
-def listar_importadas(session: Session, user_id: str):
-    return (
-        _query_importadas(session, user_id)
-        .order_by(models.CreditCardBill.due_date.desc())
-        .all()
+def listar_importadas(
+    session: Session,
+    user_id: str,
+    antes_de: str | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+):
+    return paginar_desc(
+        _query_importadas(session, user_id),
+        models.CreditCardBill,
+        models.CreditCardBill.due_date,
+        antes_de=antes_de,
+        skip=skip,
+        limit=limit,
     )
 
 

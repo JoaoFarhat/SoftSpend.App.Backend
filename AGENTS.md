@@ -189,6 +189,28 @@ para 20 fica para depois da confirmação de que os apps publicados já
 paginam. O CORS expõe `X-Proximo-Antes-De` para clientes web.
 Testes em `tests/test_ciclos_resumo.py`.
 
+## Paginação das listas de cartão e fatura (servidor)
+
+`GET /api/faturas`, `GET /api/open-finance/cards`,
+`GET /api/open-finance/cards/{cartao_id}/bills` e
+`GET /api/open-finance/cards/{cartao_id}/transactions` aceitam `limit`
+(1–1000, padrão 1000), `skip` e o cursor `antes_de`. O corpo continua
+uma lista; quando existe página seguinte, a resposta traz
+`X-Proximo-Antes-De` para ser devolvido sem alteração em `antes_de` (com
+`skip=0`). Sem o cabeçalho, acabou — inclusive numa última página cheia,
+porque a consulta lê `limit + 1` em vez de inferir pelo tamanho.
+
+Diferente do resumo das viagens, a ordenação visível não mudou: cartões em
+`created_at` desc, faturas em `due_date` desc e transações em `date` desc,
+sempre com desempate por `id` desc. Como essa ordenação não acompanha o
+`id` (uma fatura antiga pode ser importada depois da nova), o cursor é
+**opaco**: `repositories/paginacao.py` codifica o valor de ordenação e o
+`id` em base64url. Não compare com o id da linha nem monte o valor no
+cliente. Por carregar data e id, o cursor continua válido se a linha que o
+originou for apagada entre duas páginas. Cursor malformado responde 422.
+Testes em `tests/test_fatura_s2.py` e
+`tests/test_open_finance_paginacao.py`.
+
 ## Pacote ZIP do export (servidor)
 
 Spec: `docs/pacote-zip.md`. `GET /ciclos/{id}/export?formato=zip` (mesma rota,
@@ -337,9 +359,11 @@ nunca pegam o mesmo), chama `open_finance_service.processar_evento` e marca
 `feito`; na falha, `falhou` com `proxima_tentativa` em 30 s, 1 min, 2 min…
 até 1 h, no máximo 10 tentativas (`proxima_tentativa` nula = desistiu; 4xx
 do Pluggy fora 408/429, `ItemSemUsuario` e payload inválido desistem na
-hora). Ao subir, o worker roda na hora e pega os pendentes; evento
-interrompido por desligamento volta a `pendente`, e o de um processo que
-morreu volta quando a trava vence. `feito` com mais de 30 dias é apagado.
+hora). Trava vencida com 10+ tentativas vira `falhou` sem nova tentativa,
+para um evento que derruba o processo não rodar para sempre. Ao subir, o
+worker roda na hora e pega os pendentes; evento interrompido por
+desligamento volta a `pendente`, e o de um processo que morreu volta quando
+a trava vence. `feito` com mais de 30 dias é apagado.
 `processar_evento` e `_sincronizar_item_com_log` relançam a falha (antes
 engoliam). Evento antigo reprocessado depois de um novo pode regravar um
 status de item velho (`item/error` depois de `item/updated`); a próxima
