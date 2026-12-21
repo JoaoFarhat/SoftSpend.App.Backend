@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -25,6 +26,12 @@ USER_DEMO = "user-demo"
 # Horário de início do serviço usado pelo fixture: depois de qualquer
 # `.env` criado agora, para a checagem de reinício sair OK por padrão.
 INICIO_SERVICO = 1_900_000_000
+MB = 1024 ** 2
+GB = 1024 ** 3
+
+
+def _uso_disco(livre: int) -> SimpleNamespace:
+    return SimpleNamespace(total=livre, used=0, free=livre)
 
 # Segredos sentinelas: nunca podem aparecer na saída.
 SEGREDO_ACCESS = "access-SEGREDO-sentinel-0123456789abcdef"
@@ -68,6 +75,10 @@ def ambiente(tmp_path, monkeypatch):
     )
     # Idem o `systemctl show` do serviço: início depois do `.env` (OK).
     monkeypatch.setattr(cs, "_inicio_servico", lambda: INICIO_SERVICO)
+    # O disco real varia de máquina para máquina; por padrão há folga.
+    monkeypatch.setattr(
+        cs.shutil, "disk_usage", lambda caminho: _uso_disco(2 * GB)
+    )
     # O alerta.env é do root na EC2; nos testes, um temporário com tópico.
     alerta = tmp_path / "alerta.env"
     alerta.write_text(f"ALERTA_SNS_TOPICO={ARN_SNS}\n", encoding="utf-8")
@@ -426,6 +437,85 @@ def test_segredos_curtos_ou_iguais_dao_falta(ambiente, capsys):
     assert "32 caracteres" in _linhas(capsys)
     assert _rodar(ambiente, REFRESH_TOKEN_SECRET_KEY=SEGREDO_ACCESS) == 1
     assert "iguais" in _linhas(capsys)
+
+
+# `conferir_disco`: o MySQL e a pasta temporária dos pacotes ZIP ficam no
+# mesmo disco da EC2. `shutil.disk_usage` é falso nos testes, porque a folga
+# real varia de máquina para máquina.
+
+
+def test_disco_com_2_gb_nas_duas_da_ok(monkeypatch):
+    chamados = []
+
+    def _disk_usage(caminho):
+        chamados.append(str(caminho))
+        return _uso_disco(2 * GB)
+
+    monkeypatch.setattr(cs.shutil, "disk_usage", _disk_usage)
+    resultado = cs.conferir_disco({}, None, None)
+    assert resultado.ok
+    assert resultado.nome == "disco"
+    assert len(chamados) == 2
+    assert chamados[0] == "/"
+
+
+def test_disco_com_500_mb_na_raiz_da_falta(monkeypatch):
+    def _disk_usage(caminho):
+        livre = 500 * MB if str(caminho) == "/" else 2 * GB
+        return _uso_disco(livre)
+
+    monkeypatch.setattr(cs.shutil, "disk_usage", _disk_usage)
+    linha = cs._linha(cs.conferir_disco({}, None, None))
+    assert linha.startswith("FALTA disco")
+    assert "0.5 GB livres em /" in linha
+
+
+def test_disco_com_500_mb_na_pasta_zip_da_falta(tmp_path, monkeypatch):
+    pasta_zip = tmp_path / "softspend-pacotes"
+    pasta_zip.mkdir()
+
+    def _disk_usage(caminho):
+        livre = 500 * MB if str(caminho) == str(pasta_zip) else 2 * GB
+        return _uso_disco(livre)
+
+    monkeypatch.setattr(cs.shutil, "disk_usage", _disk_usage)
+    linha = cs._linha(
+        cs.conferir_disco({"EXPORT_ZIP_PASTA": str(pasta_zip)}, None, None)
+    )
+    assert linha.startswith("FALTA disco")
+    assert "0.5 GB" in linha
+    assert str(pasta_zip) in linha
+
+
+def test_pasta_zip_inexistente_usa_a_pasta_acima(tmp_path, monkeypatch):
+    pasta_acima = tmp_path / "pacotes"
+    pasta_acima.mkdir()
+    pasta_zip = pasta_acima / "softspend-pacotes"
+    chamados = []
+
+    def _disk_usage(caminho):
+        chamados.append(str(caminho))
+        return _uso_disco(2 * GB)
+
+    monkeypatch.setattr(cs.shutil, "disk_usage", _disk_usage)
+    resultado = cs.conferir_disco(
+        {"EXPORT_ZIP_PASTA": str(pasta_zip)}, None, None
+    )
+    assert resultado.ok
+    assert str(pasta_acima) in chamados
+    assert str(pasta_zip) not in chamados
+
+
+def test_falta_de_disco_faz_main_sair_1(ambiente, capsys, monkeypatch):
+    def _disk_usage(caminho):
+        livre = 500 * MB if str(caminho) == "/" else 2 * GB
+        return _uso_disco(livre)
+
+    monkeypatch.setattr(cs.shutil, "disk_usage", _disk_usage)
+    assert _rodar(ambiente) == 1
+    falta = [l for l in _linhas(capsys).splitlines() if l.startswith("FALTA")]
+    assert len(falta) == 1
+    assert falta[0].startswith("FALTA disco")
 
 
 # `conferir_proxy`: com TRUST_PROXY=false atrás do nginx, o rate limit de
