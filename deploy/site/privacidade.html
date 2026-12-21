@@ -31,7 +31,7 @@
   <header>
     <p class="marca">SoftSpend</p>
     <h1>Política de Privacidade do SoftSpend</h1>
-    <p class="atualizacao">Última atualização: 12 de dezembro de 2026</p>
+    <p class="atualizacao">Última atualização: 21 de dezembro de 2026</p>
   </header>
 
   <h2>1. Quem é responsável pelos seus dados</h2>
@@ -65,14 +65,16 @@
   </div>
   <p>O app pode mostrar avisos de diária (notificação local, criada no próprio celular; você escolhe se permite) e um widget na tela inicial com <strong>valores</strong> (quanto sobra e quanto gastou hoje), sem título nem lista de compras. Em celulares que mostram widgets na tela de bloqueio, esses valores podem aparecer sem desbloquear.</p>
   <p>Não usamos seus dados para publicidade e não fazemos rastreamento entre apps ou sites de terceiros.</p>
+  <p><strong>Viagens compartilhadas.</strong> Em uma viagem compartilhada, quem você convida vê os gastos e as notas da viagem. O que o convidado lançou fica na viagem mesmo se ele sair ou apagar a conta.</p>
 
   <h2>3. Câmera, fotos e comprovantes</h2>
   <p><strong>Câmera.</strong> O app pede acesso à câmera só quando você toca em "Fotografar comprovante". Sem a permissão, tudo continua funcionando: você escolhe uma foto na galeria ou lança o gasto à mão. O app não grava vídeo, não usa o microfone e não lê a sua galeria inteira: só o arquivo que você escolher.</p>
-  <p><strong>Onde a foto fica.</strong> A foto do comprovante é cifrada no seu celular com uma chave que fica no cofre do Android (Keystore) e não sai do aparelho. Ela não vai para o backup do Google. Uma cópia cifrada em trânsito (HTTPS) é guardada no servidor, junto do gasto, para você ver o comprovante em outro aparelho. Apagar o gasto ou a conta apaga a foto.</p>
+  <p><strong>Onde a foto fica.</strong> A foto do comprovante é cifrada no seu celular com uma chave que fica no cofre do Android (Keystore) e não sai do aparelho. Ela não vai para o backup do Google. Uma cópia cifrada em trânsito (HTTPS) é guardada no servidor, junto do gasto, para você ver o comprovante em outro aparelho. Apagar o gasto apaga a foto. O que você lançou como convidado — inclusive a foto — fica na viagem mesmo se você sair dela ou apagar a sua conta.</p>
   <p><strong>Leitura por IA.</strong> A leitura é feita em duas etapas. Primeiro, <strong>no seu celular</strong>, o app lê o texto da foto (Google ML Kit, sem enviar a imagem). Depois, <strong>só se você aceitou a "Leitura automática"</strong>, o servidor envia a foto à Anthropic (Claude) para preencher o gasto. Você pode recusar, ou desligar depois em Perfil → Leitura automática, e continuar lançando à mão.</p>
 
   <h2>4. Quem recebe os seus dados</h2>
   <ul>
+    <li><strong>Pessoas convidadas para uma viagem:</strong> veem os gastos e as notas da viagem.</li>
     <li><strong>Anthropic (modelo de IA Claude):</strong> recebe a foto ou o texto do comprovante e da fatura, somente para ler os dados do gasto. Só acontece com o seu consentimento, pedido no app. Pelos termos da Anthropic para a API, o que enviamos não é usado para treinar os modelos; os envios são apagados em até 30 dias, podendo ser guardados por mais tempo só para apurar uso proibido do serviço ou cumprir a lei. O processamento pode ocorrer fora do Brasil.</li>
     <li><strong>Google ML Kit:</strong> a leitura do texto no celular pode enviar ao Google informações técnicas de funcionamento, como modelo do aparelho e desempenho, sem o conteúdo da foto.</li>
     <li><strong>Amazon Web Services (AWS):</strong> hospeda o servidor e o banco de dados, no Brasil (região de São Paulo).</li>
@@ -83,8 +85,8 @@
 
   <h2>5. Por quanto tempo guardamos os dados</h2>
   <ul>
-    <li><strong>Gastos, ciclos e comprovantes:</strong> enquanto a sua conta existir. Ao apagar um gasto, o comprovante vai junto.</li>
-    <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar.</li>
+    <li><strong>Gastos, ciclos e comprovantes:</strong> enquanto a sua conta existir, salvo o que você lançou como convidado em uma viagem compartilhada: esses lançamentos ficam na viagem mesmo se você sair dela ou apagar a sua conta. Ao apagar um gasto, o comprovante vai junto.</li>
+    <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar e os gastos e as notas que você lançou como convidado em viagens compartilhadas, que ficam na viagem.</li>
     <li><strong>Registros fiscais de compra:</strong> 5 anos, porque a lei fiscal exige.</li>
   </ul>
 
@@ -107,7 +109,7 @@
     </ol>
     <p><strong>Já desinstalou o app?</strong> Envie um pedido de exclusão para <a href="mailto:privacidade@softspend.com.br">privacidade@softspend.com.br</a>.</p>
     <ul>
-      <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar.</li>
+      <li><strong>Conta excluída:</strong> apagamos seus dados em até 30 dias, exceto os que a lei nos obriga a guardar e os gastos e as notas que você lançou como convidado em viagens compartilhadas, que ficam na viagem.</li>
       <li><strong>Registros fiscais de compra:</strong> 5 anos, porque a lei fiscal exige.</li>
     </ul>
   </section>
