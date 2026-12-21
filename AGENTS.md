@@ -237,9 +237,9 @@ Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
   (texto, 6 casas), `data_cotacao` (dia do boletim), `data_pedida`, `data`
   (= `data_cotacao`, nome antigo) e `fonte` `"PTAX"`.
 - 422 `moeda_invalida` (`BRL` ou fora de `MOEDAS_ACEITAS`) e
-  `data_invalida` (futura ou mais de 5 anos atrás); 404 `sem_cotacao`
-  (moeda fora do arquivo do dia, ou nada em 7 dias); 503
-  `banco_central_indisponivel`.
+  `data_invalida` (futura ou mais de 5 anos atrás); 404
+  `cotacao_indisponivel` (moeda fora do arquivo do dia, ou nada em 7 dias);
+  503 `banco_central_indisponivel`.
 - Fonte única: `https://www4.bcb.gov.br/Download/fechamento/AAAAMMDD.csv`
   (sem cabeçalho, `;`, 8 colunas, vírgula decimal; coluna 6 = venda; HTTP
   404 = dia sem boletim). Linha fora do formato recusa o arquivo (503).

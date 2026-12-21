@@ -440,7 +440,7 @@ def test_moeda_que_falta_no_arquivo_da_404(client, bc, banco, monkeypatch):
     r = client.get("/cotacao/CNY")
 
     assert r.status_code == 404
-    assert r.json()["error"] == "sem_cotacao"
+    assert r.json()["error"] == "cotacao_indisponivel"
     # O arquivo ficou gravado: a próxima moeda (ou a mesma) não baixa de novo.
     assert client.get("/cotacao/CNY").status_code == 404
     assert client.get("/cotacao/USD").status_code == 200
@@ -453,7 +453,7 @@ def test_sem_boletim_em_7_dias_da_404(client, bc, monkeypatch):
     r = client.get("/cotacao/USD")
 
     assert r.status_code == 404
-    assert r.json()["error"] == "sem_cotacao"
+    assert r.json()["error"] == "cotacao_indisponivel"
     # 17/12 até 10/12, sem sábado e domingo.
     assert bc.dias_chamados() == [
         "20261217", "20261216", "20261215", "20261214",
