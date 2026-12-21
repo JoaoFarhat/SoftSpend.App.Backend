@@ -322,10 +322,38 @@ def test_pluggy_webhook_requires_configured_secret(importar_main, monkeypatch):
     assert response.status_code == 503
 
 
-def test_pluggy_webhook_processes_valid_event_in_background(importar_main, monkeypatch):
-    from services import open_finance_service
+def _banco_do_webhook(app, tmp_path):
+    """SQLite no lugar do `get_db` do webhook; devolve a fábrica de sessão."""
+    from database import Base, get_db
+    import models  # noqa: F401  (registra as tabelas no Base)
+
+    engine = create_engine(f"sqlite:///{tmp_path}/webhook.db")
+    Base.metadata.create_all(engine)
+    fabrica = sessionmaker(bind=engine)
+
+    def override_db():
+        db = fabrica()
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    return fabrica
+
+
+def test_pluggy_webhook_grava_o_evento_e_o_worker_processa(
+    importar_main, monkeypatch, tmp_path
+):
+    from services import open_finance_service, pluggy_eventos_service
+    import models
 
     app = importar_main(habilitado=True).app
+    fabrica = _banco_do_webhook(app, tmp_path)
 
     eventos = []
 
@@ -336,22 +364,37 @@ def test_pluggy_webhook_processes_valid_event_in_background(importar_main, monke
     monkeypatch.setattr(open_finance_service, "processar_evento", processar)
     client = TestClient(app)
 
-    response = client.post(
-        "/api/webhooks/pluggy",
-        headers={"X-Pluggy-Webhook-Secret": "webhook-secret"},
-        json={
-            "event": "item/created",
-            "eventId": "event-1",
-            "itemId": "item-1",
-            "clientUserId": "user-1",
-            "triggeredBy": "USER",
-        },
-    )
+    try:
+        response = client.post(
+            "/api/webhooks/pluggy",
+            headers={"X-Pluggy-Webhook-Secret": "webhook-secret"},
+            json={
+                "event": "item/created",
+                "eventId": "event-1",
+                "itemId": "item-1",
+                "clientUserId": "user-1",
+                "triggeredBy": "USER",
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     assert response.json() == {"received": True}
+    # Respondeu sem processar: o evento está gravado, pendente.
+    assert eventos == []
+    with fabrica() as db:
+        linha = db.query(models.PluggyEvento).one()
+        assert (linha.event_id, linha.tipo, linha.status) == (
+            "event-1",
+            "item/created",
+            "pendente",
+        )
+
+    assert asyncio.run(pluggy_eventos_service.processar_pendentes(fabrica)) == 1
     assert eventos[0]["event"] == "item/created"
     assert eventos[0]["itemId"] == "item-1"
+    assert eventos[0]["triggeredBy"] == "USER"
 
 
 def test_pluggy_webhook_rejects_invalid_secret(importar_main, monkeypatch):
@@ -369,27 +412,28 @@ def test_pluggy_webhook_rejects_invalid_secret(importar_main, monkeypatch):
     assert response.status_code == 401
 
 
-def test_pluggy_webhook_rejects_url_token_without_header(importar_main, monkeypatch):
-    from services import open_finance_service
+def test_pluggy_webhook_rejects_url_token_without_header(
+    importar_main, monkeypatch, tmp_path
+):
+    import models
 
     app = importar_main(habilitado=True).app
-
-    eventos = []
-
-    async def processar(evento):
-        eventos.append(evento)
+    fabrica = _banco_do_webhook(app, tmp_path)
 
     monkeypatch.setenv("PLUGGY_WEBHOOK_SECRET", "webhook-secret")
-    monkeypatch.setattr(open_finance_service, "processar_evento", processar)
     client = TestClient(app)
 
-    response = client.post(
-        "/api/webhooks/pluggy?token=webhook-secret",
-        json={"event": "item/updated", "eventId": "event-2", "itemId": "item-1"},
-    )
+    try:
+        response = client.post(
+            "/api/webhooks/pluggy?token=webhook-secret",
+            json={"event": "item/updated", "eventId": "event-2", "itemId": "item-1"},
+        )
+    finally:
+        app.dependency_overrides.clear()
 
     assert response.status_code == 401
-    assert eventos == []
+    with fabrica() as db:
+        assert db.query(models.PluggyEvento).count() == 0
 
 
 def test_pluggy_webhook_accepts_dashboard_probe_with_empty_body(importar_main, monkeypatch):

@@ -22,6 +22,7 @@ from html import escape as html_escape
 import os
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,14 @@ logger = logging.getLogger(__name__)
 
 def esta_configurado() -> bool:
     return bool(os.getenv("EMAIL_REMETENTE", "").strip())
+
+
+def _config_ses() -> Config:
+    return Config(
+        connect_timeout=5,
+        read_timeout=30,
+        retries={"max_attempts": 3, "mode": "standard"},
+    )
 
 
 def _cliente():
@@ -40,7 +49,10 @@ def _cliente():
         else {}
     )
     return boto3.client(
-        "sesv2", region_name=os.getenv("SES_REGION", "us-east-1"), **credenciais
+        "sesv2",
+        region_name=os.getenv("SES_REGION", "us-east-1"),
+        config=_config_ses(),
+        **credenciais,
     )
 
 

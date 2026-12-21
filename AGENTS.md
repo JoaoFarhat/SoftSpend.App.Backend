@@ -126,6 +126,12 @@ Cadeia de migrations:
     `POST /gastos/extrair` e `POST /api/faturas/ler` com PDF falha antes da
     chamada à IA com `Table 'softspend.uso_ia' doesn't exist`. O downgrade
     derruba a tabela.
+17. `e5b7c9d1f3a4` — tabela `pluggy_eventos` (eventos do webhook do Pluggy
+    gravados antes da resposta; `event_id` único, índice
+    `(status, proxima_tentativa)`). Sem ela, `POST /api/webhooks/pluggy`
+    responde 500 com `Table 'softspend.pluggy_eventos' doesn't exist` (o
+    Pluggy reenvia) e o worker só loga o erro. Só importa com
+    `OPEN_FINANCE_ENABLED=true`. O downgrade apaga a tabela.
 
 ## Moeda da viagem e cotação do gasto (servidor)
 
@@ -324,10 +330,37 @@ backend não envia mais `webhookUrl` no connect token e `PLUGGY_WEBHOOK_URL`
 saiu de uso. Se algum ambiente já usou `?token=`, trate o valor como vazado e
 gere um segredo novo ao cadastrar o header.
 
-A importação roda em background nos eventos `item/created`, `item/updated`,
+ `item/created`, `item/updated`,
+
+O webhook grava antes de responder (`services/pluggy_eventos_service.py`,
+tabela `pluggy_eventos`): valida o segredo (só no header), grava o corpo cru com o
+`eventId` (único; sem ele, o sha256 do corpo) e só responde 200 depois do
+commit — reenvio responde `{"received": true, "duplicate": true}` sem gravar;
+falha do banco dá 500 e o Pluggy reenvia. Um worker no mesmo processo
+(ligado no `lifespan` do `main.py` só com `OPEN_FINANCE_ENABLED=true`) pega
+um evento por vez (`SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE`
+condicional para `processando` com `travado_ate` de 10 min: dois workers
+nunca pegam o mesmo), chama `open_finance_service.processar_evento` e marca
+`feito`; na falha, `falhou` com `proxima_tentativa` em 30 s, 1 min, 2 min…
+até 1 h, no máximo 10 tentativas (`proxima_tentativa` nula = desistiu; 4xx
+do Pluggy fora 408/429, `ItemSemUsuario` e payload inválido desistem na
+hora). Ao subir, o worker roda na hora e pega os pendentes; evento
+interrompido por desligamento volta a `pendente`, e o de um processo que
+morreu volta quando a trava vence. `feito` com mais de 30 dias é apagado.
+`processar_evento` e `_sincronizar_item_com_log` relançam a falha (antes
+engoliam). Evento antigo reprocessado depois de um novo pode regravar um
+status de item velho (`item/error` depois de `item/updated`); a próxima
+sincronização corrige. Testes em `tests/test_pluggy_eventos.py`.
+
+A importação roda pelo worker nos eventos `item/created`, `item/updated`,
 `transactions/created` e `transactions/updated`. Também existe sincronização
 manual em `POST /api/open-finance/items/{item_id}/sync`, que valida o
-`clientUserId` do Item contra o usuário autenticado. O app pode consultar:
+`clientUserId` do Item contra o usuário autenticado.
+`POST /api/connect-token` com `itemId` exige uma conexão gravada daquele
+item para o usuário autenticado; item inexistente ou de outra conta recebe o
+mesmo 404, sem chamar o Pluggy. O `upsert_conexao` nunca troca o dono de uma
+conexão gravada: divergência de usuário interrompe a importação e sai em log.
+O app pode consultar:
 
 - `GET /api/open-finance/connections`
 - `GET /api/open-finance/cards`
