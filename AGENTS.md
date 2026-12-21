@@ -326,9 +326,11 @@ nunca pegam o mesmo), chama `open_finance_service.processar_evento` e marca
 `feito`; na falha, `falhou` com `proxima_tentativa` em 30 s, 1 min, 2 min…
 até 1 h, no máximo 10 tentativas (`proxima_tentativa` nula = desistiu; 4xx
 do Pluggy fora 408/429, `ItemSemUsuario` e payload inválido desistem na
-hora). Ao subir, o worker roda na hora e pega os pendentes; evento
-interrompido por desligamento volta a `pendente`, e o de um processo que
-morreu volta quando a trava vence. `feito` com mais de 30 dias é apagado.
+hora). Trava vencida com 10+ tentativas vira `falhou` sem nova tentativa,
+para um evento que derruba o processo não rodar para sempre. Ao subir, o
+worker roda na hora e pega os pendentes; evento interrompido por
+desligamento volta a `pendente`, e o de um processo que morreu volta quando
+a trava vence. `feito` com mais de 30 dias é apagado.
 `processar_evento` e `_sincronizar_item_com_log` relançam a falha (antes
 engoliam). Evento antigo reprocessado depois de um novo pode regravar um
 status de item velho (`item/error` depois de `item/updated`); a próxima
