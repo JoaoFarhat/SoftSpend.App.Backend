@@ -20,6 +20,9 @@ class GastoResponse(BaseModel):
     valor_original: Optional[Dinheiro] = None
     cotacao: Optional[Cotacao] = None
     pago_por: Optional[str] = None
+    # Id da conta que lançou (viagem compartilhada, regra 8); `null` em gasto
+    # anterior à coluna ou de conta apagada, que vale como do dono.
+    lancado_por: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

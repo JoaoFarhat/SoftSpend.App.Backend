@@ -19,6 +19,7 @@ from controllers.open_finance_controller import router as open_finance_router
 from controllers.fatura_controller import router as fatura_router
 from controllers.assinatura_controller import router as assinatura_router
 from controllers.cotacao_controller import router as cotacao_router
+from controllers.convite_controller import router as convite_router
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from limiter import limiter, get_real_ip
@@ -103,6 +104,7 @@ app.include_router(auth_router)
 app.include_router(fatura_router)
 app.include_router(assinatura_router)
 app.include_router(cotacao_router)
+app.include_router(convite_router)
 if OPEN_FINANCE_ENABLED:
     app.include_router(open_finance_router)
 

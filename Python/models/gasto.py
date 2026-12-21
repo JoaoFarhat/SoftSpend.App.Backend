@@ -51,6 +51,12 @@ class Gasto(Base):
         return self.open_finance_match.status if self.open_finance_match else "PENDENTE"
 
     @property
+    def lancado_por(self) -> str | None:
+        # Nome público de `criado_por` no `GastoResponse` (regra 8). Vazio =
+        # gasto antigo ou de conta apagada.
+        return self.criado_por
+
+    @property
     def tem_comprovante(self) -> bool:
         return self.comprovante_key is not None
 

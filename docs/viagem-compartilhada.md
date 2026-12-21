@@ -1,10 +1,9 @@
 # Viagem compartilhada (servidor)
 
 Plano aprovado: nota "SoftSpend Backend — Viagem compartilhada" no Obsidian.
-Este documento cobre a **base** (regras 1 a 4, 10 e 11) e a conciliação por
-quem lançou (regra 9), entregues em 21/12/2026. Ainda **não existe rota de
-convite**: fora dos testes, ninguém vira participante. O convite (regras 5 a 8)
-é a próxima tarefa.
+Este documento cobre a **base** (regras 1 a 4, 10 e 11), a conciliação por
+quem lançou (regra 9) e o convite com os participantes (regras 5 a 8, §8),
+entregues em 21/12/2026.
 
 ## 1. Papéis
 
@@ -16,7 +15,8 @@ convite**: fora dos testes, ninguém vira participante. O convite (regras 5 a 8)
 
 Só o dono: editar (`PUT /ciclos/{id}`) e apagar (`DELETE /ciclos/{id}`) a
 viagem, criar dias (`POST /ciclos/{id}/dias` e `/dias/lote`) e apagar dia
-(`DELETE /dias/{id}`). O convidado recebe `403` com
+(`DELETE /dias/{id}`), gerar e cancelar convite e remover outra pessoa
+(§8). O convidado recebe `403` com
 `"Só quem criou a viagem pode fazer isso"`; quem não tem acesso, `404`.
 
 ## 2. Uma função só decide (`Python/services/acesso_ciclo.py`)
@@ -39,9 +39,11 @@ Quem passa por ela: `ciclo_service` (ler, editar, apagar), `dia_service`
 
 Ficam de fora, de propósito:
 
-- `GET /usuario/ciclos/resumo` e o cursor dele: só as viagens **próprias**
-  (regra 7). O app publicado trata tudo o que vem ali como dele. O resumo não
-  ganhou consulta nem mudou a resposta.
+- `GET /usuario/ciclos/resumo` **sem** `compartilhadas=true` e o cursor dele:
+  só as viagens **próprias** (regra 7). O app publicado trata tudo o que vem
+  ali como dele. Esse resumo não ganhou consulta; a resposta só ganhou
+  `papel: "dono"` e `participantes: null` (§8.5). Com o parâmetro, o filtro é
+  o `condicao_acesso`.
 - A busca de viagem por `client_id` (`find_by_client_id`) e a criação de
   viagem: é a deduplicação do `uix_ciclo_client_id_usuario`, não acesso.
 
@@ -124,3 +126,116 @@ banco, `PRAGMA foreign_keys=ON`):
 - a migration desce e sobe no SQLite e gera o SQL esperado no MySQL;
   `test_migrations_mysql.py` a roda num MySQL de verdade no CI (com as FKs
   agindo).
+
+`Python/tests/test_viagem_convite.py` (todo convidado entra pelo código): ver
+§8.7.
+
+## 8. Convite e participantes (regras 5 a 8)
+
+### 8.1 Banco (migration `a3c5e7b9d1f4`)
+
+`ciclo_convites`: uma linha por código gerado — `ciclo_id` (FK `ON DELETE
+CASCADE`, indexada), `codigo_hmac` (`String(64)`, único
+`uix_ciclo_convite_codigo_hmac`), `criado_em`, `expires_at`, `usado_por` (FK
+`users.id` `ON DELETE SET NULL`, indexada), `usado_em`, `cancelado_em`. Datas
+em UTC sem fuso. A linha fica depois de usada, vencida ou cancelada: é ela que
+reconhece o reenvio de quem já entrou. O uso é marcado por `usado_em` (não
+por `usado_por`, que vira NULL se a conta for apagada). O downgrade apaga a
+tabela; quem já entrou continua em `ciclo_participantes`.
+
+### 8.2 O código
+
+- 8 caracteres sorteados com `secrets` de `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`
+  (sem 0/O/1/I): 32⁸ ≈ 10¹² combinações. O aceite tira espaço e hífen e põe
+  em maiúsculas; fora do formato é o mesmo 400 de um código errado.
+- O banco guarda só `HMAC-SHA256(REFRESH_TOKEN_SECRET_KEY, "convite:" +
+  código)`. O texto só existe na resposta do `POST`; nenhuma linha de log o
+  leva (os logs de erro levam só o `detail`, e o corpo do pedido nunca é
+  logado).
+- Vale 7 dias e uma entrada. Gerar outro cancela todos os abertos da viagem.
+
+### 8.3 Rotas
+
+| Rota | Quem | Resposta |
+| --- | --- | --- |
+| `POST /ciclos/{id}/convites` | dono, com assinatura (10/min) | `201 {codigo, expira_em}` |
+| `DELETE /ciclos/{id}/convites` | dono (20/min) | `204`; cancela os abertos |
+| `POST /convites/aceitar` `{codigo}` | assinatura de quem entra (5/min) | `200` com a viagem (`CicloResponse`) |
+| `GET /ciclos/{id}/participantes` | dono ou convidado (60/min) | lista de participantes |
+| `DELETE /ciclos/{id}/participantes/{user_id}` | dono: qualquer convidado; convidado: só a si (20/min) | `204` |
+
+- Sem acesso à viagem: 404 em todas as rotas `/ciclos/{id}/...`, como no
+  resto (o `test_lista_cobre_todas_as_rotas` cobra). Convidado gerando ou
+  cancelando convite, ou removendo outra pessoa: 403 `SO_O_DONO`.
+- No `POST` de convite, o papel é conferido antes da assinatura (quem é de
+  fora recebe o 404 de sempre, não o 403 da assinatura).
+- **Cancelar não exige assinatura**, de propósito: é a forma de o dono
+  invalidar um código vazado, e não pode depender de estar em dia.
+- Dono tentando sair: `400 owner_cannot_leave` (ele apaga a viagem). Remover
+  quem não participa: 404 `"Participante não encontrado"`.
+
+### 8.4 Aceite
+
+Na ordem, com o mesmo `400 invalid_invite_code` para tudo o que não serve:
+
+1. Formato inválido ou HMAC desconhecido: 400.
+2. Já usado: se foi usado por esta conta e ela ainda participa, devolve a
+   viagem (resposta perdida não trava); senão 400 — inclusive para quem foi
+   removido e tenta voltar com o mesmo código.
+3. Cancelado ou vencido: 400.
+4. Quem pede já é dono ou convidado: devolve a viagem sem gastar o código.
+   O dono nunca vira participante.
+5. Trava a viagem (`ciclo_repository.travar_ciclo_por_id`, por id: quem entra
+   ainda não tem acesso) e relê o convite com `FOR UPDATE`; repete 2–4 com o
+   que leu travado.
+6. 5 convidados: `409 trip_full`, sem gastar o código.
+7. Grava o participante (savepoint; `IntegrityError` com a linha já lá
+   devolve a viagem) e marca `usado_por`/`usado_em`.
+
+Dois aceites ao mesmo tempo da mesma viagem passam um de cada vez pela trava
+da viagem: da mesma conta, o segundo cai no passo 2 e devolve 200 sem
+duplicar; de contas diferentes, o segundo recebe 400. Ordem das travas: viagem
+→ convite, a mesma de gerar e cancelar (viagem → convites).
+
+### 8.5 Respostas (regra 8)
+
+- `CicloResponse.papel`: `"dono"` ou `"convidado"`, de quem pediu.
+- `CicloResponse.participantes`: dono primeiro, depois os convidados por
+  ordem de entrada; cada um com `id`, `username`, `papel` e `entrou_em`
+  (`null` para o dono). Nunca e-mail. Vem em `POST`/`GET`/`PUT
+  /ciclos/{id}`, no aceite e no resumo com `compartilhadas=true` (duas
+  consultas para a página inteira). No resumo **sem** o parâmetro vem `null`
+  e nada é consultado — ele segue igual ao de antes.
+- `GastoResponse.lancado_por`: `criado_por` (id da conta). `null` = gasto
+  antigo ou de conta apagada, que vale como do dono. Quem saiu continua com o
+  id no gasto, mas some de `participantes`.
+
+### 8.6 Resumo com `compartilhadas=true` (regra 7)
+
+`GET /usuario/ciclos/resumo?compartilhadas=true` filtra por
+`acesso_ciclo.condicao_acesso` (próprias e compartilhadas) na mesma ordem
+(`id` desc) e com o mesmo cursor: `X-Proximo-Antes-De` / `antes_de` valem
+para as duas listas, e a consulta de existência da página seguinte usa o
+mesmo filtro. Sem o parâmetro, nada mudou.
+
+### 8.7 Testes (`Python/tests/test_viagem_convite.py`)
+
+- código certo entra (minúsculas e hífen também) e devolve a viagem com
+  `papel`, `participantes` e `lancado_por`;
+- errado, fora do formato, vencido, usado, cancelado e o anterior a um novo
+  dão o mesmo 400, sem participante novo;
+- aceitar duas vezes e dois aceites simultâneos da mesma conta: 200 sem
+  duplicar; de contas diferentes, só um entra;
+- sexto convidado 409 sem gastar o código (vale depois que alguém sai);
+- `BILLING_ENFORCEMENT=on`: dono sem assinatura não gera, convidado sem
+  assinatura não entra (403 `subscription_required`), cancelar não exige;
+- dono aceitando o próprio código não vira participante nem gasta o código;
+- o código não aparece em nenhum log nem em nenhuma tabela;
+- resumo sem o parâmetro só traz as próprias; com ele, as duas, paginadas de
+  1 em 1 pelo cursor na mesma ordem;
+- nenhuma resposta traz e-mail;
+- removido (ou quem sai) recebe 404 em seguida, os gastos dele ficam e o
+  código usado não o traz de volta; convidado só remove a si; dono não sai;
+- apagar a viagem leva os convites; conta apagada deixa o código usado;
+- a migration desce e sobe no SQLite, gera o SQL esperado no MySQL e roda no
+  MySQL de verdade do CI (`test_migrations_mysql.py`, com as FKs agindo).

@@ -135,6 +135,13 @@ Cadeia de migrations:
     indexada). Sem ela, qualquer rota de viagem, dia ou gasto falha com
     `Table 'softspend.ciclo_participantes' doesn't exist`. O downgrade apaga a
     tabela e a coluna; os gastos ficam.
+22. `a3c5e7b9d1f4` — convite da viagem compartilhada: tabela
+    `ciclo_convites` (só o HMAC do código, único
+    `uix_ciclo_convite_codigo_hmac`; `expires_at`, `usado_por` com FK `ON
+    DELETE SET NULL`, `usado_em`, `cancelado_em`; `ciclo_id` com `ON DELETE
+    CASCADE`). Sem ela, as rotas de convite falham com `Table
+    'softspend.ciclo_convites' doesn't exist`. O downgrade apaga a tabela;
+    quem já entrou continua participante.
 
 ## Relatório por e-mail (servidor)
 
@@ -258,8 +265,7 @@ Greenwich — por isso:
 ## Viagem compartilhada (servidor)
 
 Spec: `docs/viagem-compartilhada.md` (base: regras 1 a 4, 10 e 11;
-conciliação: regra 9). Ainda sem rota de convite — fora dos testes, ninguém
-vira participante.
+conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
 
 - `services/acesso_ciclo.py` é o **único** lugar que decide o papel numa
   viagem: `papel(db, ciclo_id, user_id)` → `dono` (`ciclos.id_usuario`),
@@ -272,8 +278,30 @@ vira participante.
 - Convidado: lê viagem e dias, cria/edita/move/apaga qualquer gasto, anexa
   e tira nota, exporta. Só o dono: `PUT`/`DELETE /ciclos/{id}`, criar dias
   (um e lote) e `DELETE /dias/{id}`. Terceira conta: 404 em tudo.
-- Fora da função, de propósito: o resumo (`GET /usuario/ciclos/resumo`) e a
-  deduplicação de viagem por `client_id` seguem só nas viagens próprias.
+- Fora da função, de propósito: o resumo (`GET /usuario/ciclos/resumo`) sem
+  `compartilhadas=true` e a deduplicação de viagem por `client_id` seguem só
+  nas viagens próprias.
+- Convite (`services/convite_service.py`, `controllers/convite_controller.py`):
+  `POST /ciclos/{id}/convites` (dono, com assinatura; `201 {codigo,
+  expira_em}`) sorteia 8 caracteres sem 0/O/1/I, válidos 7 dias e uma
+  entrada, e cancela os abertos; `DELETE /ciclos/{id}/convites` (dono, sem
+  exigir assinatura) cancela. O banco guarda só o HMAC
+  (`REFRESH_TOKEN_SECRET_KEY`); o código nunca vai para log.
+  `POST /convites/aceitar {codigo}` (assinatura de quem entra, `5/minute`):
+  errado, vencido, usado e cancelado dão o mesmo `400 invalid_invite_code`;
+  reenvio de quem já entrou, dono e quem já participa recebem a viagem (200)
+  sem gastar o código; 5 convidados: `409 trip_full`. O aceite trava a
+  viagem (`travar_ciclo_por_id`) e relê o convite com `FOR UPDATE`.
+- `GET /ciclos/{id}/participantes` (dono ou convidado): dono primeiro, só
+  `id`, `username`, `papel`, `entrou_em` — nunca e-mail.
+  `DELETE /ciclos/{id}/participantes/{user_id}`: dono remove qualquer
+  convidado, convidado só a si (403 para outro), dono sair é `400
+  owner_cannot_leave`, quem não participa 404.
+- `GET /usuario/ciclos/resumo?compartilhadas=true`: próprias e
+  compartilhadas na mesma ordem (`id` desc), com o mesmo cursor `antes_de`.
+  `CicloResponse` ganhou `papel` e `participantes` (nulo no resumo sem o
+  parâmetro, que não consulta participantes); `GastoResponse`, `lancado_por`
+  (`criado_por`; nulo = gasto antigo ou conta apagada).
 - `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
   (vazio = dono), não quem editou — no gasto, na prévia da fatura e na volta
   em lote. A prévia com `ciclo_id` aceita convidado e olha só os gastos dele;
@@ -282,7 +310,8 @@ vira participante.
 - Participante apagado perde o acesso no pedido seguinte; conta do convidado
   apagada deixa os gastos com `criado_por` vazio; dono apagando a viagem ou a
   conta apaga tudo (cascata do banco — nos testes, `PRAGMA foreign_keys=ON`).
-- Testes em `tests/test_viagem_compartilhada.py`.
+- Testes em `tests/test_viagem_compartilhada.py` e
+  `tests/test_viagem_convite.py`.
 
 ## Resumo das viagens (servidor)
 

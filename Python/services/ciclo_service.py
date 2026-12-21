@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from dtos.ciclo import CicloResponse, CicloRequest
 from dtos.tipos import MOEDA_PADRAO
-from repositories import ciclo_repository
+from repositories import ciclo_repository, participante_repository
 from services import acesso_ciclo, assinatura_service
 from fastapi import HTTPException
 
@@ -29,6 +29,10 @@ def montar_ciclo(ciclo: CicloRequest) -> models.Ciclo:
 
 
 def criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
+    return _anotado(db, _criar_ciclo(db, ciclo, user_id), user_id)
+
+
+def _criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
     if ciclo.client_id:
         existente = ciclo_repository.find_by_client_id(db, ciclo.client_id, user_id)
         if existente:
@@ -61,19 +65,62 @@ def criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
         return existente
 
 
-def get_ciclos_resumo(db: Session, user_id: str, antes_de: int | None = None, skip: int = 0, limit: int = 1000):
-    ciclos = ciclo_repository.get_ciclos_resumo(db, user_id, antes_de=antes_de, skip=skip, limit=limit)
+def anotar(
+    db: Session, ciclos: list[models.Ciclo], user_id: str, com_participantes: bool = True
+) -> list[models.Ciclo]:
+    """Preenche `papel` e `participantes` do `CicloResponse` (regra 8).
+
+    Atributos comuns na instância (não mapeados), lidos pelo `from_attributes`.
+    `com_participantes=False` deixa `participantes` nulo sem consultar nada:
+    o resumo sem `compartilhadas=true` segue como antes.
+    """
+    participantes = (
+        participante_repository.listar_por_ciclos(db, ciclos) if com_participantes else {}
+    )
+    for ciclo in ciclos:
+        ciclo.papel = acesso_ciclo.DONO if ciclo.id_usuario == user_id else acesso_ciclo.CONVIDADO
+        ciclo.participantes = participantes.get(ciclo.id, []) if com_participantes else None
+    return ciclos
+
+
+def _anotado(db: Session, ciclo: models.Ciclo, user_id: str) -> models.Ciclo:
+    anotar(db, [ciclo], user_id)
+    return ciclo
+
+
+def get_ciclos_resumo(
+    db: Session,
+    user_id: str,
+    antes_de: int | None = None,
+    skip: int = 0,
+    limit: int = 1000,
+    compartilhadas: bool = False,
+):
+    ciclos = ciclo_repository.get_ciclos_resumo(
+        db, user_id, antes_de=antes_de, skip=skip, limit=limit, compartilhadas=compartilhadas
+    )
     proximo_antes_de = None
     if len(ciclos) == limit and ciclos:
         ultimo_id = ciclos[-1].id
-        if ciclo_repository.existe_ciclo_antes_de(db, user_id, ultimo_id):
+        if ciclo_repository.existe_ciclo_antes_de(
+            db, user_id, ultimo_id, compartilhadas=compartilhadas
+        ):
             proximo_antes_de = ultimo_id
+    anotar(db, ciclos, user_id, com_participantes=compartilhadas)
     return PaginaResumoCiclos(ciclos=ciclos, proximo_antes_de=proximo_antes_de)
 
 
 def get_user_ciclo_by_id(db: Session, ciclo_id: int, user_id: str):
     # Dono ou convidado (leitura e export).
     return ciclo_repository.get_user_ciclo_by_id(db, ciclo_id, user_id)
+
+
+def ler_ciclo(db: Session, ciclo_id: int, user_id: str):
+    """`GET /ciclos/{id}`: dono ou convidado, com `papel` e `participantes`."""
+    ciclo = ciclo_repository.get_user_ciclo_by_id(db, ciclo_id, user_id)
+    if not ciclo:
+        raise HTTPException(status_code=404, detail="Ciclo não encontrado")
+    return _anotado(db, ciclo, user_id)
 
 
 def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloRequest):
@@ -84,7 +131,7 @@ def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloR
     )
     if not ciclo:
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
-    return ciclo_repository.update_ciclo(db, ciclo, ciclo_request)
+    return _anotado(db, ciclo_repository.update_ciclo(db, ciclo, ciclo_request), user_id)
 
 
 def delete_ciclo(db: Session, ciclo_id: int, user_id: str):

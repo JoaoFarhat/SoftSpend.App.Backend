@@ -1,7 +1,7 @@
 """Base da viagem compartilhada (`docs/viagem-compartilhada.md`, regras 1 a 4, 10 e 11).
 
-Ainda não existe rota de convite: o participante é inserido direto em
-`ciclo_participantes`. Três contas — DONO (criou a viagem), CONVIDADO
+Aqui o participante é inserido direto em `ciclo_participantes`; a entrada
+pelo código de convite está em `test_viagem_convite.py`. Três contas — DONO (criou a viagem), CONVIDADO
 (participante) e ESTRANHO (nada a ver com a viagem).
 
 Mesmo molde de `test_core_api.py` (SQLite em `tmp_path`, uma sessão por
@@ -673,6 +673,11 @@ ROTAS = [
     ("DELETE", "/gastos/{gasto_id}", None, "gasto"),
     ("POST", "/gastos/{gasto_id}/comprovante", "arquivo", "gasto"),
     ("DELETE", "/gastos/{gasto_id}/comprovante", None, "gasto"),
+    # Convite e participantes (§8): quem é de fora também recebe 404.
+    ("POST", "/ciclos/{ciclo_id}/convites", None, "ciclo"),
+    ("DELETE", "/ciclos/{ciclo_id}/convites", None, "ciclo"),
+    ("GET", "/ciclos/{ciclo_id}/participantes", None, "ciclo"),
+    ("DELETE", "/ciclos/{ciclo_id}/participantes/{participante_id}", None, "ciclo"),
 ]
 
 
@@ -716,11 +721,17 @@ def test_terceira_conta_recebe_404_igual_a_inexistente(
     estranho = ambiente.como(ESTRANHO)
     resposta = _chamar(
         estranho, metodo, caminho, corpo,
-        {"ciclo_id": v["ciclo"], "dia_id": v["d1"], "gasto_id": v["gasto"]},
+        {
+            "ciclo_id": v["ciclo"], "dia_id": v["d1"], "gasto_id": v["gasto"],
+            "participante_id": CONVIDADO,
+        },
     )
     inexistente = _chamar(
         estranho, metodo, caminho, corpo,
-        {"ciclo_id": 999999, "dia_id": 999999, "gasto_id": 999999},
+        {
+            "ciclo_id": 999999, "dia_id": 999999, "gasto_id": 999999,
+            "participante_id": CONVIDADO,
+        },
     )
 
     assert resposta.status_code == 404, resposta.text
@@ -733,6 +744,8 @@ def test_terceira_conta_recebe_404_igual_a_inexistente(
         assert gasto is not None
         assert gasto.comprovante_key == f"comprovantes/{DONO}/nota.jpg"
         assert s.query(models.Dia).filter_by(ciclo_id=v["ciclo"]).count() == 2
+        assert s.query(models.CicloConvite).count() == 0
+        assert s.query(models.CicloParticipante).filter_by(ciclo_id=v["ciclo"]).count() == 1
 
 
 def test_terceira_conta_nao_move_gasto_proprio_para_dia_da_viagem(ambiente, compartilhada):
