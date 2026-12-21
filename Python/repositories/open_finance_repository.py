@@ -1,5 +1,6 @@
 import logging
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, contains_eager, selectinload
 import models
 from repositories.paginacao import paginar_desc
@@ -307,7 +308,13 @@ def listar_gastos_sem_match(db: Session, user_id: str):
             contains_eager(models.Gasto.open_finance_match),
         )
         .filter(
-            models.Ciclo.id_usuario == user_id,
+            or_(
+                models.Gasto.criado_por == user_id,
+                and_(
+                    models.Gasto.criado_por.is_(None),
+                    models.Ciclo.id_usuario == user_id,
+                ),
+            ),
             models.ExpenseTransactionMatch.id.is_(None),
         )
         .all()
