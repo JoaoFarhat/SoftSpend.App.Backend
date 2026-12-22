@@ -152,6 +152,12 @@ def _gasto_payload(client_id, valor, **kwargs):
     return payload
 
 
+def _assert_contrato_membros(corpo: dict):
+    """`CicloResponse` nunca expõe `participantes`; a lista é `membros`."""
+    assert "participantes" not in corpo
+    assert "membros" in corpo
+
+
 def _viagem(ambiente, user_id=DONO, client_id="viagem-1") -> dict:
     """Viagem de dois dias com um gasto de 30 no primeiro, lançada por `user_id`."""
     client = ambiente.como(user_id)
@@ -264,6 +270,33 @@ def compartilhada(ambiente):
     v = _viagem(ambiente)
     _participar(ambiente, v["ciclo"])
     return v
+
+
+# ----------------------------------------------------- contrato da resposta
+
+
+def test_resposta_da_viagem_tem_membros_e_nunca_participantes(ambiente, compartilhada):
+    v = compartilhada
+    dono = ambiente.como(DONO)
+
+    criada = dono.post("/ciclos", json=_ciclo_payload(client_id="contrato-membros"))
+    assert criada.status_code == 200, criada.text
+    _assert_contrato_membros(criada.json())
+    assert [m["id"] for m in criada.json()["membros"]] == [DONO]
+
+    editada = dono.put(
+        f"/ciclos/{v['ciclo']}", json=_ciclo_payload(diaria="150.00")
+    )
+    assert editada.status_code == 200, editada.text
+    lida = dono.get(f"/ciclos/{v['ciclo']}")
+    assert lida.status_code == 200, lida.text
+
+    for corpo in (editada.json(), lida.json()):
+        _assert_contrato_membros(corpo)
+        assert [(m["id"], m["papel"]) for m in corpo["membros"]] == [
+            (DONO, "dono"),
+            (CONVIDADO, "convidado"),
+        ]
 
 
 # ---------------------------------------------------------- função de papel

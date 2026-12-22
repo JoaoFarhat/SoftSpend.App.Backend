@@ -20,11 +20,13 @@ class CicloResponse(BaseModel):
     # Viagem compartilhada (regra 8). Campos novos, que o app antigo ignora.
     # `papel`: "dono" ou "convidado", de quem pediu.
     papel: str = "dono"
-    # Dono primeiro, depois os convidados por ordem de entrada. `null` onde o
-    # servidor não os carrega: o resumo sem `compartilhadas=true`, que segue
-    # exatamente como antes (`docs/viagem-compartilhada.md` §8.5). `null` =
-    # "não carregado", nunca "sem participantes" (sem convidados: só o dono).
-    participantes: List[ParticipanteResponse] | None = None
+    # `membros` (não `participantes`, nome que o iOS já usa para o grupo local
+    # do "Dividir com amigos"): dono primeiro, depois os convidados por ordem
+    # de entrada. `null` onde o servidor não os carrega: o resumo sem
+    # `compartilhadas=true`, que segue exatamente como antes
+    # (`docs/viagem-compartilhada.md` §8.5). `null` = "não carregado", nunca
+    # "sem participantes" (sem convidados: só o dono).
+    membros: List[ParticipanteResponse] | None = None
     a_reembolsar: Dinheiro = Decimal("0.00")
 
     @model_validator(mode="after")

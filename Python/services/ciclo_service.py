@@ -68,20 +68,20 @@ def _criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
 
 
 def anotar(
-    db: Session, ciclos: list[models.Ciclo], user_id: str, com_participantes: bool = True
+    db: Session, ciclos: list[models.Ciclo], user_id: str, com_membros: bool = True
 ) -> list[models.Ciclo]:
-    """Preenche `papel` e `participantes` do `CicloResponse` (regra 8).
+    """Preenche `papel` e `membros` do `CicloResponse` (regra 8).
 
     Atributos comuns na instância (não mapeados), lidos pelo `from_attributes`.
-    `com_participantes=False` deixa `participantes` nulo sem consultar nada:
-    o resumo sem `compartilhadas=true` segue como antes.
+    `com_membros=False` deixa `membros` nulo sem consultar nada: o resumo sem
+    `compartilhadas=true` segue como antes.
     """
-    participantes = (
-        participante_repository.listar_por_ciclos(db, ciclos) if com_participantes else {}
+    membros = (
+        participante_repository.listar_por_ciclos(db, ciclos) if com_membros else {}
     )
     for ciclo in ciclos:
         ciclo.papel = acesso_ciclo.DONO if ciclo.id_usuario == user_id else acesso_ciclo.CONVIDADO
-        ciclo.participantes = participantes.get(ciclo.id, []) if com_participantes else None
+        ciclo.membros = membros.get(ciclo.id, []) if com_membros else None
     return ciclos
 
 
@@ -108,7 +108,7 @@ def get_ciclos_resumo(
             db, user_id, ultimo_id, compartilhadas=compartilhadas
         ):
             proximo_antes_de = ultimo_id
-    anotar(db, ciclos, user_id, com_participantes=compartilhadas)
+    anotar(db, ciclos, user_id, com_membros=compartilhadas)
     return PaginaResumoCiclos(ciclos=ciclos, proximo_antes_de=proximo_antes_de)
 
 
@@ -118,7 +118,7 @@ def get_user_ciclo_by_id(db: Session, ciclo_id: int, user_id: str):
 
 
 def ler_ciclo(db: Session, ciclo_id: int, user_id: str):
-    """`GET /ciclos/{id}`: dono ou convidado, com `papel` e `participantes`."""
+    """`GET /ciclos/{id}`: dono ou convidado, com `papel` e `membros`."""
     ciclo = ciclo_repository.get_user_ciclo_by_id(db, ciclo_id, user_id)
     if not ciclo:
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
