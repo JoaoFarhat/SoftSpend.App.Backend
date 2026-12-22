@@ -8,6 +8,8 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 import models
+from database import transacional
+from dtos.open_finance import ExpenseTransactionMatchResponse
 from repositories import open_finance_repository
 from services.dia_calendario import data_do_dia
 
@@ -260,3 +262,30 @@ def conciliar_usuario(db: Session, user_id: str) -> int:
         if conciliar_gasto(db, gasto, user_id, transacoes):
             total += 1
     return total
+
+
+# Casos de uso das rotas `.../matches/{id}` (Open Finance e fatura importada):
+# cada um é a sua unidade de trabalho; `None` quando o vínculo não é do usuário.
+
+
+@transacional
+def confirmar_match_do_usuario(
+    db: Session, user_id: str, match_id: int
+) -> models.ExpenseTransactionMatch | None:
+    match = open_finance_repository.buscar_match(db, user_id, match_id)
+    if not match:
+        return None
+    return open_finance_repository.confirmar_match(db, match)
+
+
+@transacional
+def remover_match_do_usuario(
+    db: Session, user_id: str, match_id: int
+) -> ExpenseTransactionMatchResponse | None:
+    """Remove o vínculo (o gasto volta a `PENDENTE`); devolve como ele era."""
+    match = open_finance_repository.buscar_match(db, user_id, match_id)
+    if not match:
+        return None
+    resposta = ExpenseTransactionMatchResponse.model_validate(match)
+    open_finance_repository.remover_match(db, match)
+    return resposta

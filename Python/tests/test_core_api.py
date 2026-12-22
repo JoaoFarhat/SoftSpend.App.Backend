@@ -93,6 +93,7 @@ def ambiente(monkeypatch, tmp_path):
         # dividida entre as requisições, que o TestClient pode rodar em
         # threads diferentes.
         db = SessionLocal()
+        db.expire_on_commit = False  # igual ao `get_db` de verdade
         try:
             yield db
             db.commit()

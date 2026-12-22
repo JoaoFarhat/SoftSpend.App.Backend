@@ -60,6 +60,16 @@ def test_job_deploy_espera_test_e_migrations_mysql():
     )
 
 
+def test_job_deploy_roda_um_por_vez_sem_cancelar_o_que_esta_no_ar():
+    job = _job_deploy()
+    assert re.search(r"^    concurrency:\s*$", job, re.MULTILINE)
+    assert re.search(r"^      group:\s*deploy-producao\s*$", job, re.MULTILINE)
+    assert re.search(
+        r"^      cancel-in-progress:\s*false\s*$", job, re.MULTILINE
+    )
+    assert not re.search(r"^    concurrency:\s*$", _job_test(), re.MULTILINE)
+
+
 def test_job_deploy_tem_environment_producao():
     job = _job_deploy()
     assert re.search(r"^    environment:\s*$", job, re.MULTILINE)

@@ -1,7 +1,7 @@
 """marca de quem pagou o gasto (pago_por)
 
 Revision ID: f7a9c3e1b5d4
-Revises: e5b7c9d1f3a4
+Revises: f4a6c8e0b2d4
 Create Date: 2026-12-21 00:00:00.000000
 
 `gastos_dia.pago_por` guarda quem pagou (`PROPRIO`, `EMPRESA` ou
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'f7a9c3e1b5d4'
-down_revision: Union[str, None] = 'e5b7c9d1f3a4'
+down_revision: Union[str, None] = 'f4a6c8e0b2d4'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

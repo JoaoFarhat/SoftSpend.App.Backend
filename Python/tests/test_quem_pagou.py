@@ -610,7 +610,7 @@ def test_migration_sobe_sem_preencher_e_desce(tmp_path):
 
     modulo = _executar_migracao(engine, "upgrade")
 
-    assert modulo.down_revision == "e5b7c9d1f3a4"
+    assert modulo.down_revision == "f4a6c8e0b2d4"
     coluna = next(
         c for c in inspect(engine).get_columns("gastos_dia") if c["name"] == "pago_por"
     )

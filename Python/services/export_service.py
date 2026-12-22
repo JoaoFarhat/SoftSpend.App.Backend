@@ -401,9 +401,18 @@ def _celula_comprovante_do_pacote(
     return [imagem, rotulo] if imagem is not None else rotulo
 
 
-def _celula_comprovante(gasto: models.Gasto, thumbs: dict[str, bytes], modo: str, estilos):
+def _celula_comprovante(
+    gasto: models.Gasto, thumbs: dict[str, bytes], modo: str, estilos, links: bool = True
+):
     if modo == COMPROVANTE_NENHUM or not gasto.comprovante_key:
         return Paragraph("-", estilos["celula"])
+
+    if not links:
+        # Relatorio por e-mail: nenhuma URL assinada e gerada. O link sairia
+        # da conta para a caixa de outra pessoa e venceria em
+        # `S3_URL_EXPIRACAO`; a miniatura e o que fica de prova.
+        imagem = _imagem_da_miniatura(gasto, thumbs)
+        return imagem if imagem is not None else Paragraph(INDISPONIVEL, estilos["celula"])
 
     if modo == COMPROVANTE_LINK:
         url = storage_service.url_do_comprovante(gasto.comprovante_key)
@@ -474,16 +483,24 @@ def gerar_pdf(
     comprovantes: str = COMPROVANTE_IMAGEM,
     agora: datetime | None = None,
     arquivos_zip: dict[str, str | None] | None = None,
+    links: bool = True,
 ) -> bytes:
     """Relatorio em PDF.
 
     `arquivos_zip` (so no pacote ZIP; ver `gerar_csv`) troca a celula do
     comprovante por miniatura + nome do arquivo no pacote, e ignora
     `comprovantes`. Sem ele o PDF sai exatamente como antes do pacote.
+
+    `links=False` (relatorio por e-mail, `docs/relatorio-por-email.md`) tira
+    o link "original" de baixo da miniatura e nao assina URL nenhuma; com
+    `comprovantes=link` a celula vira a miniatura. Com `True` (padrao) o PDF
+    sai como antes.
     """
     estilos = _estilos()
     if arquivos_zip is not None:
         thumbs = _baixar_thumbs(ciclo, {key for key, nome in arquivos_zip.items() if nome})
+    elif not links:
+        thumbs = _baixar_thumbs(ciclo) if comprovantes != COMPROVANTE_NENHUM else {}
     else:
         thumbs = _baixar_thumbs(ciclo) if comprovantes == COMPROVANTE_IMAGEM else {}
 
@@ -550,7 +567,7 @@ def gerar_pdf(
                 _celula_categoria(gasto, estilos, tem_marca),
                 _celula_valor(gasto, estilos),
                 (
-                    _celula_comprovante(gasto, thumbs, comprovantes, estilos)
+                    _celula_comprovante(gasto, thumbs, comprovantes, estilos, links=links)
                     if arquivos_zip is None
                     else _celula_comprovante_do_pacote(gasto, thumbs, arquivos_zip, estilos)
                 ),
