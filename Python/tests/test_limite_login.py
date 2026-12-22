@@ -18,8 +18,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from middlewares import MENSAGEM_LIMITE_POR_MINUTO
-
 SENHA = "Senha123!"
 NOVA_SENHA = "Nova#Senha9"
 EMAIL = "joao@example.com"
@@ -149,14 +147,22 @@ def _redefinir(client, codigo, email=EMAIL, senha=NOVA_SENHA):
     )
 
 
+def _mensagem_limite_conta(retry_after: int) -> str:
+    minutos = max(1, (retry_after + 59) // 60)
+    return (
+        "Muitas tentativas de senha para este e-mail. "
+        f'Tente de novo em {minutos} minutos ou use "Esqueci minha senha".'
+    )
+
+
 def _assert_429_de_conta(resposta):
     assert resposta.status_code == 429, resposta.text
     corpo = resposta.json()
-    assert corpo["error"] == MENSAGEM_LIMITE_POR_MINUTO
-    assert corpo["request_id"]
-    assert corpo["request_id"] == resposta.headers["x-request-id"]
     espera = int(resposta.headers["Retry-After"])
     assert 0 < espera <= 15 * 60
+    assert corpo["error"] == _mensagem_limite_conta(espera)
+    assert corpo["request_id"]
+    assert corpo["request_id"] == resposta.headers["x-request-id"]
 
 
 def test_decima_primeira_tentativa_com_senha_certa_de_outro_ip_da_429(ambiente):
@@ -192,13 +198,15 @@ def test_depois_de_quinze_minutos_o_login_passa(ambiente):
     bloqueada = _login(client, senha=SENHA, ip="203.0.113.22")
     _assert_429_de_conta(bloqueada)
     assert int(bloqueada.headers["Retry-After"]) == 15 * 60
+    assert "em 15 minutos" in bloqueada.json()["error"]
 
-    relogio.avancar(15 * 60 - 1)
+    relogio.avancar(15 * 60 - 10)
     ainda_bloqueada = _login(client, senha=SENHA, ip="203.0.113.22")
     assert ainda_bloqueada.status_code == 429
-    assert int(ainda_bloqueada.headers["Retry-After"]) == 1
+    assert int(ainda_bloqueada.headers["Retry-After"]) == 10
+    assert "em 1 minutos" in ainda_bloqueada.json()["error"]
 
-    relogio.avancar(1)
+    relogio.avancar(10)
     resposta = _login(client, senha=SENHA, ip="203.0.113.22")
     assert resposta.status_code == 200, resposta.text
 

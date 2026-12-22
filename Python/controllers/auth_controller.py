@@ -19,9 +19,14 @@ from services import (
     redefinicao_senha_service,
 )
 from limiter import limiter, get_real_ip
-from middlewares import MENSAGEM_LIMITE_POR_MINUTO, build_error_response
+from middlewares import build_error_response
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+MENSAGEM_LIMITE_LOGIN = (
+    "Muitas tentativas de senha para este e-mail. "
+    'Tente de novo em {minutos} minutos ou use "Esqueci minha senha".'
+)
 
 
 def _montar_auth_response(usuario, access_token: str, refresh_token: str) -> AuthResponse:
@@ -51,7 +56,9 @@ def register(request: Request, dados: RegisterRequest, db: Session = Depends(get
 
 
 def _resposta_limite_login(request: Request, retry_after: int):
-    resposta = build_error_response(request, 429, MENSAGEM_LIMITE_POR_MINUTO)
+    minutos = max(1, (retry_after + 59) // 60)
+    mensagem = MENSAGEM_LIMITE_LOGIN.format(minutos=minutos)
+    resposta = build_error_response(request, 429, mensagem)
     resposta.headers["Retry-After"] = str(retry_after)
     return resposta
 
