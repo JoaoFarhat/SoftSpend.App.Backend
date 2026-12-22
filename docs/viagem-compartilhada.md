@@ -42,7 +42,7 @@ Ficam de fora, de propósito:
 - `GET /usuario/ciclos/resumo` **sem** `compartilhadas=true` e o cursor dele:
   só as viagens **próprias** (regra 7). O app publicado trata tudo o que vem
   ali como dele. Esse resumo não ganhou consulta; a resposta só ganhou
-  `papel: "dono"` e `participantes: null` (§8.5). Com o parâmetro, o filtro é
+  `papel: "dono"` e `membros: null` (§8.5). Com o parâmetro, o filtro é
   o `condicao_acesso`.
 - A busca de viagem por `client_id` (`find_by_client_id`) e a criação de
   viagem: é a deduplicação do `uix_ciclo_client_id_usuario`, não acesso.
@@ -124,6 +124,8 @@ banco, `PRAGMA foreign_keys=ON`):
   convidado trava na ordem viagem → dia → gasto;
 - apagar a conta do convidado mantém os gastos com `criado_por` vazio; a do
   dono apaga tudo;
+- `POST`, `PUT` e `GET` da viagem trazem `membros` e nunca a chave
+  `participantes`;
 - o resumo sem parâmetro não mudou e não ganhou consulta;
 - a migration desce e sobe no SQLite e gera o SQL esperado no MySQL;
   `test_migrations_mysql.py` a roda num MySQL de verdade no CI (com as FKs
@@ -211,19 +213,23 @@ duplicar; de contas diferentes, o segundo recebe 400. Ordem das travas: viagem
 ### 8.5 Respostas (regra 8)
 
 - `CicloResponse.papel`: `"dono"` ou `"convidado"`, de quem pediu.
-- `CicloResponse.participantes`: dono primeiro, depois os convidados por
-  ordem de entrada; cada um com `id`, `username`, `papel` e `entrou_em`
-  (`null` para o dono). Nunca e-mail. Vem em `POST`/`GET`/`PUT
-  /ciclos/{id}`, no aceite e no resumo com `compartilhadas=true` (duas
-  consultas para a página inteira). No resumo **sem** o parâmetro vem `null`
-  e nada é consultado — ele segue igual ao de antes. **`null` quer dizer
-  "não carregado aqui", não "sem participantes"**: o app que precisar da lista
-  manda `compartilhadas=true`, lê a viagem ou chama
-  `GET /ciclos/{id}/participantes`. Viagem sem convidados vem com a lista só
-  com o dono, nunca `null`.
+- `CicloResponse.membros`: dono primeiro, depois os convidados por ordem de
+  entrada; cada um com `id`, `username`, `papel` e `entrou_em` (`null` para
+  o dono). Nunca e-mail. Vem em `POST /ciclos`, `GET`/`PUT /ciclos/{id}`, no
+  aceite e no resumo com `compartilhadas=true` (duas consultas para a página
+  inteira). No resumo **sem** o parâmetro vem `null` e nada é consultado —
+  ele segue igual ao de antes. **`null` quer dizer "não carregado aqui", não
+  "sem participantes"**: o app que precisar da lista manda
+  `compartilhadas=true`, lê a viagem ou chama `GET /ciclos/{id}/participantes`.
+  Quando a lista é carregada, uma viagem sem convidados vem só com o dono.
+- A chave `participantes` nunca sai no `CicloResponse`: no iPhone esse nome já
+  é o grupo local do "Dividir com amigos" (`[{id, nome}]`), e recebê-la como
+  `null` apagaria esse grupo; chave ausente é "manter o grupo que tem". As
+  rotas `/ciclos/{id}/participantes` mantêm o nome — a mudança é só da chave
+  embutida na viagem.
 - `GastoResponse.lancado_por`: `criado_por` (id da conta). `null` = gasto
   antigo ou de conta apagada, que vale como do dono. Quem saiu continua com o
-  id no gasto, mas some de `participantes`.
+  id no gasto, mas some de `membros`.
 
 ### 8.6 Resumo com `compartilhadas=true` (regra 7)
 
@@ -236,7 +242,7 @@ mesmo filtro. Sem o parâmetro, nada mudou.
 ### 8.7 Testes (`Python/tests/test_viagem_convite.py`)
 
 - código certo entra (minúsculas e hífen também) e devolve a viagem com
-  `papel`, `participantes` e `lancado_por`;
+  `papel`, `membros` e `lancado_por`, sem a chave `participantes`;
 - errado, fora do formato, vencido, usado, cancelado e o anterior a um novo
   dão o mesmo 400, sem participante novo;
 - gerar apaga só os vencidos/cancelados sem uso há mais de 30 dias daquela
@@ -248,8 +254,9 @@ mesmo filtro. Sem o parâmetro, nada mudou.
   assinatura não entra (403 `subscription_required`), cancelar não exige;
 - dono aceitando o próprio código não vira participante nem gasta o código;
 - o código não aparece em nenhum log nem em nenhuma tabela;
-- resumo sem o parâmetro só traz as próprias; com ele, as duas, paginadas de
-  1 em 1 pelo cursor na mesma ordem;
+- resumo sem o parâmetro só traz as próprias (`membros: null`, sem a chave
+  `participantes`); com ele, as duas (`membros` carregado), paginadas de 1 em
+  1 pelo cursor na mesma ordem;
 - nenhuma resposta traz e-mail;
 - removido (ou quem sai) recebe 404 em seguida, os gastos dele ficam e o
   código usado não o traz de volta; convidado só remove a si; dono não sai;

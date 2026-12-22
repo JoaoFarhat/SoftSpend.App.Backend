@@ -20,6 +20,7 @@ from test_viagem_compartilhada import (  # noqa: F401 (fixture)
     CONVIDADO,
     DONO,
     ESTRANHO,
+    _assert_contrato_membros,
     _gasto_payload,
     _viagem,
     ambiente,
@@ -112,23 +113,27 @@ def test_codigo_certo_entra_e_devolve_a_viagem(ambiente, viagem):
     viagem_json = entrou.json()
     assert viagem_json["id"] == v["ciclo"]
     assert viagem_json["papel"] == "convidado"
-    assert [(p["id"], p["papel"]) for p in viagem_json["participantes"]] == [
+    _assert_contrato_membros(viagem_json)
+    assert [(p["id"], p["papel"]) for p in viagem_json["membros"]] == [
         (DONO, "dono"),
         (CONVIDADO, "convidado"),
     ]
-    assert [p["username"] for p in viagem_json["participantes"]] == [
+    assert [p["username"] for p in viagem_json["membros"]] == [
         "user_dono",
         "user_convidado",
     ]
-    assert viagem_json["participantes"][0]["entrou_em"] is None
-    assert viagem_json["participantes"][1]["entrou_em"] is not None
+    assert viagem_json["membros"][0]["entrou_em"] is None
+    assert viagem_json["membros"][1]["entrou_em"] is not None
     assert viagem_json["dias"][0]["gastos"][0]["lancado_por"] == DONO
     assert _participantes_no_banco(ambiente, v["ciclo"]) == [CONVIDADO]
     assert _convites(ambiente, v["ciclo"]) == [(CONVIDADO, True, False)]
 
     # Já é participante: lê a viagem, lança gasto (com `lancado_por`).
     convidado = ambiente.como(CONVIDADO)
-    assert convidado.get(f"/ciclos/{v['ciclo']}").json()["papel"] == "convidado"
+    lida_pelo_convidado = convidado.get(f"/ciclos/{v['ciclo']}")
+    assert lida_pelo_convidado.status_code == 200, lida_pelo_convidado.text
+    _assert_contrato_membros(lida_pelo_convidado.json())
+    assert lida_pelo_convidado.json()["papel"] == "convidado"
     gasto = convidado.post(
         f"/dias/{v['d1']}/gastos", json=_gasto_payload("do-convidado", "10.00")
     )
@@ -506,7 +511,9 @@ def test_resumo_sem_parametro_so_as_proprias_e_com_ele_as_duas_paginadas(
     sem = convidado.get("/usuario/ciclos/resumo")
     assert [c["id"] for c in sem.json()] == [propria_nova, propria_antiga]
     assert {c["papel"] for c in sem.json()} == {"dono"}
-    assert all(c["participantes"] is None for c in sem.json())
+    for ciclo in sem.json():
+        _assert_contrato_membros(ciclo)
+        assert ciclo["membros"] is None
 
     esperado = sorted([propria_antiga, compartilhada, propria_nova, v["ciclo"]], reverse=True)
     com = convidado.get("/usuario/ciclos/resumo", params={"compartilhadas": "true"})
@@ -519,9 +526,11 @@ def test_resumo_sem_parametro_so_as_proprias_e_com_ele_as_duas_paginadas(
         compartilhada: "convidado",
         v["ciclo"]: "convidado",
     }
+    for ciclo in com.json():
+        _assert_contrato_membros(ciclo)
     por_id = {c["id"]: c for c in com.json()}
-    assert [p["id"] for p in por_id[compartilhada]["participantes"]] == [DONO, CONVIDADO]
-    assert [p["id"] for p in por_id[propria_nova]["participantes"]] == [CONVIDADO]
+    assert [p["id"] for p in por_id[compartilhada]["membros"]] == [DONO, CONVIDADO]
+    assert [p["id"] for p in por_id[propria_nova]["membros"]] == [CONVIDADO]
 
     # Página de 1 em 1 pelo cursor: a mesma ordem, sem repetir nem pular.
     vistos, antes_de = [], None
@@ -630,7 +639,7 @@ def test_removido_recebe_404_em_seguida_e_os_gastos_ficam(ambiente, viagem):
     gasto_dono = dono.get(f"/gastos/{gasto}")
     assert gasto_dono.status_code == 200
     assert gasto_dono.json()["lancado_por"] == CONVIDADO
-    assert [p["id"] for p in dono.get(f"/ciclos/{v['ciclo']}").json()["participantes"]] == [DONO]
+    assert [p["id"] for p in dono.get(f"/ciclos/{v['ciclo']}").json()["membros"]] == [DONO]
 
 
 def test_convidado_sai_sozinho_e_so_remove_a_si(ambiente, viagem):

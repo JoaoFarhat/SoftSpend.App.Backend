@@ -305,10 +305,12 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
   owner_cannot_leave`, quem não participa 404.
 - `GET /usuario/ciclos/resumo?compartilhadas=true`: próprias e
   compartilhadas na mesma ordem (`id` desc), com o mesmo cursor `antes_de`.
-  `CicloResponse` ganhou `papel` e `participantes` (nulo no resumo sem o
+  `CicloResponse` ganhou `papel` e `membros` (nulo no resumo sem o
   parâmetro, que não consulta participantes — `null` é "não carregado", não
-  "sem participantes"); `GastoResponse`, `lancado_por`
-  (`criado_por`; nulo = gasto antigo ou conta apagada).
+  "sem participantes"). A chave `participantes` nunca sai no `CicloResponse`,
+  porque o iPhone a usa como o grupo local do "Dividir com amigos".
+  `GastoResponse` ganhou `lancado_por` (`criado_por`; nulo = gasto antigo ou
+  conta apagada).
 - `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
   (`acesso_ciclo.conta_que_lancou`: `criado_por`, vazio = dono), não quem
   editou — no gasto, na prévia da fatura e na volta em lote. A prévia com
