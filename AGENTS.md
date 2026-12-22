@@ -521,10 +521,12 @@ Assinatura AS2 (`docs/assinatura.md` §2): Apple no servidor.
   com `FREE_TRIAL`. O acesso segue em `calcular_acesso`.
 - `POST /api/assinatura/transacoes` (`{"jws"}`, autenticada, 20/min):
   `registrar_transacao` verifica, confere bundle, tipo e os dois produtos
-  (400), `appAccountToken` diferente do usuário ou compra de outro usuário
-  (409), consulta a Apple **antes** de gravar qualquer coisa (fora do ar:
-  503 sem gravar) e devolve o corpo do GET. Sem `appAccountToken`: liga só
-  se a compra estiver livre.
+  (400), `appAccountToken` de outra conta que existe ou compra de outro
+  usuário (409), consulta a Apple **antes** de gravar qualquer coisa (fora
+  do ar: 503 sem gravar) e devolve o corpo do GET. Sem `appAccountToken`, ou
+  com o token de uma conta apagada (nenhuma linha com ele): liga só se a
+  compra estiver livre (`docs/assinatura.md` §2.3.1; o log nunca leva o
+  token).
 - `POST /api/webhooks/apple` (`{"signedPayload"}`, sempre registrada, sem
   login): `processar_notificacao`. Inválido 400 sem gravar; UUID repetido
   200; desconhecida 200 e registrada; `TEST` e os tipos de `SO_REGISTRA` só
@@ -557,8 +559,10 @@ assinatura é da conta e vale nas duas lojas, na **mesma linha** de
   públicas do OIDC valem 1 h em memória; a cópia vencida é reserva por no
   máximo 24 h numa queda do Google.
 - `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
-  produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
-  409 token de outra conta, 503 sem configuração ou Google fora.
+  produto/compra inválidos, 403 `obfuscatedExternalAccountId` ausente ou de
+  outra conta que existe (o de uma conta apagada é aceito com a compra
+  livre, §2.3.1), 409 token de outra conta, 503 sem configuração ou Google
+  fora.
 - Uma loja por vez: com acesso pela Apple, a rota do Google recusa token novo
   (409 "Sua assinatura é do iPhone: gerencie por lá."); com o Google ativo,
   `/transacoes` recusa compra nova da Apple (409 "…do Android…"). Webhooks

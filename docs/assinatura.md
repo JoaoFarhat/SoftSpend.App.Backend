@@ -54,11 +54,22 @@ Sem as variáveis `APPLE_*`: `/transacoes` e o job respondem `503` e o webhook t
 - Passos: verificar o JWS (§2.1) → conferir `bundleId` → **conferir `appAccountToken` do JWS == `assinaturas.app_account_token` do usuário logado** → chamar `reconciliar` (§2.5) → responder o mesmo corpo do `GET /api/assinatura`.
 - Erros:
   - JWS inválido, de outro app ou de outro ambiente recusado: `400` ("Comprovante da compra inválido.");
-  - `appAccountToken` diferente do usuário: `409` ("Esta assinatura pertence a outra conta do SoftSpend.");
+  - `appAccountToken` de **outra conta que existe** (alguma linha de `assinaturas` com ele): `409` ("Esta assinatura pertence a outra conta do SoftSpend."). Token que não é de nenhuma linha (conta apagada): ver §2.3.1;
   - `original_transaction_id` já ligado a **outro** usuário: `409`, mesma mensagem. Isso impede uma conta de "roubar" a compra de outra reenviando o JWS dela;
   - Apple indisponível ao consultar a API: `503` ("Tente de novo em instantes."); **nada é gravado pela metade**.
 - **JWS sem `appAccountToken`** (compra por código de oferta fora do app, por exemplo): como o app compra sempre com o token, uma transação sem ele só chega por **Restaurar compras** de quem comprou antes do token existir ou por canal externo. Decisão: **aceitar só se o `original_transaction_id` ainda não estiver ligado a ninguém**, ligar ao usuário logado e gravar o token dele; se já estiver ligado a outro usuário, `409`. Registrar no log (sem dados da compra).
 - Idempotente: reenviar a mesma transação repete o resultado, sem duplicar linha.
+
+#### 2.3.1 Conta apagada, assinatura que continua pagando
+
+A loja guarda para sempre o token da conta em que a compra foi feita. Quem apaga a conta (`DELETE /auth/conta` apaga a linha de `assinaturas`) e cria outra continua pagando a Apple e manda, no "Restaurar compras", um JWS com o token da conta apagada. Regra:
+
+- token diferente do da conta logada **e** de alguma linha de `assinaturas`: `409`, como antes;
+- token que não está em nenhuma linha: segue como **JWS sem `appAccountToken`** (acima): aceita se o `original_transaction_id` estiver livre (ou já for desta conta, no reenvio), liga à conta logada e mantém o token dela; se a compra estiver ligada a outra conta, `409`;
+- log só "Transação da Apple com token de conta apagada", nunca o token;
+- as notificações seguintes acham a linha nova pelo `original_transaction_id`.
+
+Vale o mesmo no Google (§9.3).
 - Só **assinaturas** (`type = Auto-Renewable Subscription`) e só os dois produtos do §5; outro `productId` recebe `400`.
 
 **`POST /api/webhooks/apple`** (Server Notifications V2)
@@ -123,7 +134,7 @@ Códigos de `Get All Subscription Statuses` (campo `status`) que `reconciliar` t
 
 Os testes usam o verificador falso (§2.1):
 1. `reconciliar`: uma linha por linha da §2.4; borda de data; `active` vencido sem notificação vira `expired`.
-2. `/transacoes`: JWS válido liga a assinatura e devolve o estado; repetir não duplica; JWS inválido `400`; token de outro usuário `409`; transação já de outro usuário `409`; sem token e livre liga ao usuário; sem token e de outro `409`; `productId` desconhecido `400`; Apple fora do ar `503` sem gravar nada.
+2. `/transacoes`: JWS válido liga a assinatura e devolve o estado; repetir não duplica; JWS inválido `400`; token de outro usuário `409`; transação já de outro usuário `409`; sem token e livre liga ao usuário; sem token e de outro `409`; conta A apagada e a mesma compra mandada pela conta B liga a B, e a notificação seguinte atualiza B (§2.3.1); com A existindo, `409`; `productId` desconhecido `400`; Apple fora do ar `503` sem gravar nada.
 3. Webhook: assinatura inválida `400` e nada gravado; `notificationUUID` repetido `200` sem efeito; transação desconhecida `200` e notificação registrada; notificação antiga não desfaz estado mais novo; `TEST` `200`; falha interna `500` e UUID **não** gravado.
 4. Webhook e `/transacoes` registrados com `OPEN_FINANCE_ENABLED=false` e com `BILLING_ENFORCEMENT=off`.
 5. Job diário: reconcilia só as linhas certas; uma falha não impede as outras; usa a API do ambiente da linha.
@@ -307,7 +318,7 @@ Por que não uma linha por loja: o `app_account_token` é **um por conta** e tem
 
 ### 9.3 Rotas
 
-- `POST /api/assinatura/google` (autenticada, 20/min, `{"purchase_token", "produto"}`): confere na `purchases.subscriptionsv2.get` de `br.com.softspend.app` e grava. Produto fora da lista ou compra que o Google não conhece: 400. `obfuscatedExternalAccountId` diferente do `app_account_token` do usuário (ou ausente): 403 sem gravar. Token já ligado a outra conta: 409. Google fora do ar ou sem configuração: 503 sem gravar. Compra nova com `acknowledgementState` pendente é confirmada (`acknowledge`) depois do commit; se falhar, o próximo aviso tenta de novo. Devolve o corpo do GET.
+- `POST /api/assinatura/google` (autenticada, 20/min, `{"purchase_token", "produto"}`): confere na `purchases.subscriptionsv2.get` de `br.com.softspend.app` e grava. Produto fora da lista ou compra que o Google não conhece: 400. `obfuscatedExternalAccountId` ausente, ou de **outra conta que existe** (alguma linha de `assinaturas` com ele): 403 sem gravar. `obfuscatedExternalAccountId` que não está em nenhuma linha (conta apagada, §2.3.1): aceita com a compra livre ou já desta conta, cria a linha se faltar e loga só "Compra do Google com token de conta apagada", nunca o token; o aviso seguinte acha a linha nova pelo `purchase_token`. Token já ligado a outra conta: 409. Google fora do ar ou sem configuração: 503 sem gravar. Compra nova com `acknowledgementState` pendente é confirmada (`acknowledge`) depois do commit; se falhar, o próximo aviso tenta de novo. Devolve o corpo do GET.
 - **Uma loja por vez:** com assinatura ativa (com acesso) na Apple, `POST /api/assinatura/google` recusa um token novo com 409 "Sua assinatura é do iPhone: gerencie por lá."; com o Google ativo, `/transacoes` recusa uma compra nova da Apple com 409 "Sua assinatura é do Android: gerencie por lá.". Reenviar a compra já ligada passa. Webhooks nunca bloqueiam.
 - `POST /api/webhooks/google` (sem login, 300/min por IP): Pub/Sub por push. Só aceita com o token OIDC do `Authorization` assinado pelo Google, `aud` = `GOOGLE_PUBSUB_AUDIENCE` (401 se não) e `email` = `GOOGLE_PUBSUB_EMAIL` (403 se não). `messageId` repetido: 200 sem processar. Para cada aviso o servidor **busca a compra de novo** no Google; o corpo é só gatilho. A linha é achada pelo token, pelo `linkedPurchaseToken` (troca de plano) ou pelo `obfuscatedExternalAccountId`. Um token novo sem acesso não substitui uma compra do Google ativa. Google fora do ar: 503 e o `messageId` não fica gravado (o Pub/Sub repete). Mensagem ilegível, de outro pacote ou de teste: 200 e só registra.
 - As chaves públicas do token OIDC ficam 1 h em memória. Se a busca de chaves do Google falhar, a última cópia serve de reserva por no máximo 24 h; depois disso ela não é mais aceita, porque uma chave pode ter saído do JWKS por rotação ou revogação.

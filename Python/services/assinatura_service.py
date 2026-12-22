@@ -413,6 +413,12 @@ def _por_token(db: Session, token: str):
     )
 
 
+def _token_da_conta(assinatura, token: str) -> bool:
+    return assinatura is not None and (
+        assinatura.app_account_token.lower() == token.lower()
+    )
+
+
 def _por_uuid_notificacao(db: Session, notification_uuid: str):
     return (
         db.query(models.AppleNotificacao)
@@ -460,10 +466,14 @@ def _registrar_transacao(
 
     assinatura = buscar(db, user_id)
     if transacao.app_account_token:
-        if assinatura is None or (
-            assinatura.app_account_token.lower() != transacao.app_account_token.lower()
-        ):
-            raise AssinaturaDeOutraConta()
+        if not _token_da_conta(assinatura, transacao.app_account_token):
+            # Token de outra conta que existe: 409. Sem nenhuma linha com ele
+            # (conta apagada), segue como compra sem token (§2.3.1): quem
+            # apagou a conta restaura numa conta nova. A compra ligada a outra
+            # conta dá 409 logo abaixo; o reenvio pela conta nova passa.
+            if _por_token(db, transacao.app_account_token) is not None:
+                raise AssinaturaDeOutraConta()
+            logger.info("Transação da Apple com token de conta apagada")
     else:
         # Restaurar compras de antes do token, ou canal externo (§2.3).
         logger.info("Transação sem appAccountToken recebida em /transacoes")
@@ -748,12 +758,18 @@ def _registrar_google(
         raise gp.CompraInvalida("pacote")
     if compra.produto != produto:
         raise gp.CompraInvalida("produto diferente do pedido")
-    if (
-        assinatura is None
-        or not compra.conta_externa
-        or compra.conta_externa.lower() != assinatura.app_account_token.lower()
-    ):
+    if not compra.conta_externa:
         raise CompraDeOutraConta()
+    if not _token_da_conta(assinatura, compra.conta_externa):
+        # Token de outra conta que existe: 403. Sem nenhuma linha com ele
+        # (conta apagada), aceita (§9.3.1): quem apagou a conta restaura numa
+        # nova. A compra já é livre ou desta conta (o `dono` de outra conta
+        # deu 409 acima), e o reenvio pela conta nova continua passando.
+        if _por_token(db, compra.conta_externa) is not None:
+            raise CompraDeOutraConta()
+        logger.info("Compra do Google com token de conta apagada")
+        if assinatura is None:
+            assinatura = obter_ou_criar(db, user_id)
 
     if _pode_trocar_token(assinatura, compra, agora):
         reconciliar_google(db, assinatura, compra, agora)

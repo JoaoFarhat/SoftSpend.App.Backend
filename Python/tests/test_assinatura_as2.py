@@ -469,6 +469,75 @@ def test_transacoes_sem_token_e_de_outro_409(ambiente):
     assert resposta.status_code == 409
 
 
+def _apagar_conta(amb, user_id):
+    resposta = amb.como(user_id).delete("/auth/conta")
+    assert resposta.status_code == 204, resposta.text
+    assert amb.linha(user_id) is None
+
+
+def test_transacoes_conta_apagada_restaura_na_conta_nova(ambiente, monkeypatch, caplog):
+    """§2.3.1: A compra, apaga a conta; B manda a mesma compra (o JWS ainda
+    traz o token de A) e ganha o acesso. A notificação seguinte acha B."""
+    import models
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("BILLING_ENFORCEMENT", "on")
+    jws, tx = _transacao_do_usuario(ambiente, user_id=USER_A)
+    token_a = tx.app_account_token
+    ambiente.fake.estado(tx, 1)
+    assert ambiente.como(USER_A).post("/api/assinatura/transacoes", json={"jws": jws}).status_code == 200
+
+    _apagar_conta(ambiente, USER_A)
+    assert ambiente.session.query(models.Assinatura).count() == 0
+
+    resposta = ambiente.como(USER_B).post("/api/assinatura/transacoes", json={"jws": jws})
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    assert (corpo["status"], corpo["tem_acesso"]) == ("active", True)
+    linha_b = ambiente.linha(USER_B)
+    assert linha_b.original_transaction_id == "otid-1"
+    assert linha_b.app_account_token.lower() != token_a.lower()  # B mantém o seu
+
+    # Restaurar de novo pela conta B (mesmo JWS, token de A) continua passando.
+    de_novo = ambiente.como(USER_B).post("/api/assinatura/transacoes", json={"jws": jws})
+    assert de_novo.status_code == 200, de_novo.text
+
+    # A notificação seguinte da compra atualiza a linha de B.
+    ambiente.fake.estado(_tx(app_account_token=token_a, expira_em=_agora_real() - timedelta(days=1)), 2)
+    payload = ambiente.fake.payload("p-b", _notif(uuid="n-b", tipo="EXPIRED", transacao=tx))
+    assert _webhook(ambiente, payload).status_code == 200
+    assert ambiente.linha(USER_B).status == "expired"
+
+    textos = [r.getMessage() for r in caplog.records]
+    assert "Transação da Apple com token de conta apagada" in textos
+    assert not [t for t in textos if token_a.lower() in t.lower()]
+
+
+def test_transacoes_token_de_conta_que_existe_continua_409(ambiente):
+    """Mesmo cenário, mas A não foi apagada: B recebe 409 e nada muda."""
+    jws, tx = _transacao_do_usuario(ambiente, user_id=USER_A)
+    ambiente.fake.estado(tx, 1)
+    assert ambiente.como(USER_A).post("/api/assinatura/transacoes", json={"jws": jws}).status_code == 200
+
+    resposta = ambiente.como(USER_B).post("/api/assinatura/transacoes", json={"jws": jws})
+    assert resposta.status_code == 409
+    assert ambiente.linha(USER_A).original_transaction_id == "otid-1"
+    linha_b = ambiente.linha(USER_B)
+    assert linha_b is None or linha_b.original_transaction_id is None
+
+
+def test_transacoes_token_de_ninguem_mas_compra_de_outro_409(ambiente):
+    """Token sem dono, mas a compra já está ligada a outra conta: 409."""
+    jws_a, tx_a = _transacao_do_usuario(ambiente, user_id=USER_A)
+    ambiente.fake.estado(tx_a, 1)
+    assert ambiente.como(USER_A).post("/api/assinatura/transacoes", json={"jws": jws_a}).status_code == 200
+
+    jws = ambiente.fake.jws("jws-orfao", _tx(app_account_token="00000000-0000-4000-8000-000000000000"))
+    resposta = ambiente.como(USER_B).post("/api/assinatura/transacoes", json={"jws": jws})
+    assert resposta.status_code == 409
+    assert ambiente.linha(USER_A).original_transaction_id == "otid-1"
+
+
 def test_transacoes_apple_fora_do_ar_503_sem_gravar(ambiente):
     import models
 
