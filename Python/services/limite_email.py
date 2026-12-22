@@ -5,7 +5,7 @@ linha por escopo e data UTC), reserva atômica por upsert, commit imediato
 quando há vaga e `devolver` quando o envio não aconteceu. Dois escopos,
 reservados na mesma transação:
 
-- a conta (`users.id`): `EMAIL_RELATORIO_LIMITE_DIARIO`, padrão 10;
+- a conta (`users.id`): `EMAIL_RELATORIO_LIMITE_DIARIO`, padrão 5;
 - o servidor inteiro (`geral`): `EMAIL_RELATORIO_LIMITE_GERAL`, padrão 200,
   que protege a cota diária e a reputação do remetente no SES.
 
@@ -30,7 +30,7 @@ ESCOPO_GERAL = "geral"
 ERRO_LIMITE_CONTA = "daily_email_limit"
 ERRO_LIMITE_GERAL = "global_email_limit"
 
-_LIMITE_CONTA = ("EMAIL_RELATORIO_LIMITE_DIARIO", 10)
+_LIMITE_CONTA = ("EMAIL_RELATORIO_LIMITE_DIARIO", 5)
 _LIMITE_GERAL = ("EMAIL_RELATORIO_LIMITE_GERAL", 200)
 
 _PARAMETROS = (

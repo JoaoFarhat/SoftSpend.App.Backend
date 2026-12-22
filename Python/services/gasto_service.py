@@ -9,7 +9,12 @@ from database import transacional
 from dtos.gasto import GastoRequest
 from dtos.gasto.gasto_request import valor_bate_conversao
 from repositories import gasto_repository, dia_repository, ciclo_repository
-from services import dia_service, open_finance_reconciliation_service, storage_service
+from services import (
+    acesso_ciclo,
+    dia_service,
+    open_finance_reconciliation_service,
+    storage_service,
+)
 from services.comprovante_cleanup import (
     marcar_comprovante_para_remover,
     marcar_comprovante_para_remover_no_rollback,
@@ -40,6 +45,18 @@ def _checar_teto_total_viagem(db: Session, ciclo: models.Ciclo, incremento: Deci
         )
 
 
+def _quem_lancou(gasto: models.Gasto) -> str:
+    """Conta cujos cartões o gasto concilia: quem lançou (vazio = dono).
+
+    Na viagem compartilhada o convidado edita o gasto do dono e vice-versa;
+    conciliar com a conta de quem editou casaria o gasto com o cartão de
+    outra pessoa. Para o dono, numa viagem só dele, é o próprio `user_id`.
+    """
+    return acesso_ciclo.conta_que_lancou(
+        gasto.criado_por, gasto.dia.ciclo.id_usuario
+    )
+
+
 @transacional
 def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
     # Trava ciclo → dia: um DELETE do mesmo dia ao mesmo tempo espera este
@@ -50,7 +67,7 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         existente = gasto_repository.find_by_client_id(db, gasto.client_id, dia_id)
         if existente:
             open_finance_reconciliation_service.conciliar_gasto(
-                db, existente, user_id
+                db, existente, _quem_lancou(existente)
             )
             return existente
 
@@ -62,6 +79,8 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         valor=gasto.valor,
         categoria=gasto.categoria,
         dia_id=dia_id,
+        # Quem lançou (dono ou convidado); não muda quando outro edita.
+        criado_por=user_id,
         moeda_original=gasto.moeda_original,
         valor_original=gasto.valor_original,
         cotacao=gasto.cotacao,
@@ -89,10 +108,14 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         )
         if existente is None:
             raise
-        open_finance_reconciliation_service.conciliar_gasto(db, existente, user_id)
+        open_finance_reconciliation_service.conciliar_gasto(
+            db, existente, _quem_lancou(existente)
+        )
         return existente
 
-    open_finance_reconciliation_service.conciliar_gasto(db, novo_gasto, user_id)
+    open_finance_reconciliation_service.conciliar_gasto(
+        db, novo_gasto, _quem_lancou(novo_gasto)
+    )
     return novo_gasto
 
 def _travar_gasto(db: Session, gasto_id: int, user_id: str, novo_dia_id: int | None = None):
@@ -118,28 +141,38 @@ def _travar_gasto(db: Session, gasto_id: int, user_id: str, novo_dia_id: int | N
         if not gasto:
             raise HTTPException(status_code=404, detail="Gasto não encontrado")
 
-        if gasto.dia.ciclo.id_usuario != user_id:
-            raise HTTPException(status_code=404, detail="Gasto não encontrado")
-
         dia_id = gasto.dia_id
         ciclo_id = gasto.dia.ciclo_id
+
+        # Dono ou convidado mexem em qualquer gasto da viagem (regra 3).
+        if ciclo_travado != ciclo_id:
+            acesso_ciclo.exigir_acesso(db, ciclo_id, user_id, "Gasto não encontrado")
 
         if novo_dia_id is not None and novo_dia_id != dia_id:
             novo_dia = dia_repository.find_dia(db, novo_dia_id)
 
-            if not novo_dia or novo_dia.ciclo.id_usuario != user_id:
+            if not novo_dia:
                 raise HTTPException(status_code=404, detail="Dia não encontrado")
 
             if novo_dia.ciclo_id != ciclo_id:
+                # Dia de viagem sem acesso continua 404 (não revela que
+                # existe); só o de outra viagem acessível é 400.
+                acesso_ciclo.exigir_acesso(
+                    db, novo_dia.ciclo_id, user_id, "Dia não encontrado"
+                )
                 raise HTTPException(
                     status_code=400,
                     detail="O gasto só pode ser movido dentro do mesmo ciclo",
                 )
 
         if ciclo_travado != ciclo_id:
-            ciclo_repository.get_user_ciclo_by_id(
+            ciclo = ciclo_repository.get_user_ciclo_by_id(
                 db, ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
             )
+            # Acesso que caiu entre a conferência e a trava (participante
+            # removido): 404, como quem nunca teve.
+            if not ciclo:
+                raise HTTPException(status_code=404, detail="Gasto não encontrado")
             ciclo_travado = ciclo_id
 
         ids = sorted({dia_id} | ({novo_dia_id} if novo_dia_id is not None else set()))
@@ -236,7 +269,9 @@ def atualizar_gasto(db: Session, gasto_id: int, gasto_request: GastoRequest, use
         gasto.pago_por = gasto_request.pago_por
 
     gasto_repository.atualizar_gasto(db, gasto)
-    open_finance_reconciliation_service.conciliar_gasto(db, gasto, user_id)
+    open_finance_reconciliation_service.conciliar_gasto(
+        db, gasto, _quem_lancou(gasto)
+    )
 
     return gasto
 
@@ -267,8 +302,7 @@ def buscar_gasto(db: Session, gasto_id: int, user_id: str) -> models.Gasto:
     if not gasto:
         raise HTTPException(status_code=404, detail="Gasto não encontrado")
 
-    if gasto.dia.ciclo.id_usuario != user_id:
-        raise HTTPException(status_code=404, detail="Gasto não encontrado")
+    acesso_ciclo.exigir_acesso(db, gasto.dia.ciclo_id, user_id, "Gasto não encontrado")
 
     return gasto
 
@@ -296,14 +330,19 @@ def anexar_comprovante(db: Session, gasto_id: int, conteudo: bytes, content_type
     if not storage_service.esta_configurado():
         raise HTTPException(status_code=503, detail="Armazenamento de comprovantes indisponível")
 
-    buscar_gasto(db, gasto_id, user_id)
+    gasto = buscar_gasto(db, gasto_id, user_id)
+
+    # A nota é da viagem, não de quem a anexou: vai para a pasta do dono
+    # (`comprovantes/<dono>/`), a mesma que o pacote ZIP aceita, e continua
+    # lá se o convidado sair ou apagar a conta.
+    dono_da_viagem = gasto.dia.ciclo.id_usuario
 
     # ValueError do storage = arquivo ilegivel/invalido: responde 422 com a
     # mensagem para o usuario, antes de qualquer gravacao no banco. Sem este
     # try a rota caia em 500 e o app repetia o upload para sempre.
     try:
         nova_key = storage_service.salvar_comprovante(
-            user_id, gasto_id, conteudo, content_type
+            dono_da_viagem, gasto_id, conteudo, content_type
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

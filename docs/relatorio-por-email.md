@@ -23,7 +23,7 @@ mesmas do export). Corpo:
 | Sem assinatura (`BILLING_ENFORCEMENT=on`) | `403 {"detail": "subscription_required"}` |
 | Viagem de outra pessoa ou inexistente | `404` |
 | Anexo acima de 10 MB | `413 {"error": "anexo_grande_demais"}` |
-| 11º envio da conta no dia (UTC) | `429 {"error": "daily_email_limit"}` |
+| 6º envio da conta no dia (UTC) | `429 {"error": "daily_email_limit"}` |
 | Teto do servidor no dia | `429 {"error": "global_email_limit"}` |
 | Mais de 5 pedidos no minuto | `429` (slowapi) |
 | Chave desligada ou sem `EMAIL_REMETENTE` | `503 {"error": "email_unavailable"}` |
@@ -35,8 +35,10 @@ mesmas do export). Corpo:
    ASCII, sem o formato `Nome <endereço>`; vírgula, ponto e vírgula, espaço,
    lista e quebra de linha dão 422. Campo extra (`cc`, `bcc`) também. O SES
    recebe `Destination.ToAddresses` só com esse endereço.
-2. **Só a dona da viagem envia.** A viagem vem de `get_user_ciclo_by_id`;
-   de outra conta é 404, sem chamar o SES nem gastar vaga.
+2. **Dono e convidado enviam.** O envio é outra entrega do export, que os
+   dois já podem fazer; o `Reply-To` é a conta que pediu. A viagem vem de
+   `get_user_ciclo_by_id` (dono ou convidado); de outra conta é 404, sem
+   chamar o SES nem gastar vaga.
 3. **Mesma assinatura do export.** Sem acesso, 403 `subscription_required`.
 4. **O anexo é o relatório do export.** CSV: `gerar_csv`, os mesmos bytes do
    `GET /ciclos/{id}/export?formato=csv`. PDF: `gerar_pdf(ciclo, links=False)`
@@ -53,7 +55,7 @@ mesmas do export). Corpo:
    chega como texto. A mensagem é montada com `email.message.EmailMessage`
    (política SMTP), que recusa cabeçalho com quebra de linha.
 7. **Teto por conta e geral** (`services/limite_email.py`, tabela
-   `uso_email`, no molde do `limite_ia.py`): 10 por conta e 200 no servidor
+   `uso_email`, no molde do `limite_ia.py`): 5 por conta e 200 no servidor
    por dia UTC (`EMAIL_RELATORIO_LIMITE_DIARIO`, `EMAIL_RELATORIO_LIMITE_GERAL`;
    `0` desliga). A reserva é um upsert atômico com commit imediato; a conta é
    travada antes do `geral`, e se o `geral` recusa o rollback desfaz as duas.
@@ -83,7 +85,7 @@ Variáveis (no `.env` da EC2):
 | --- | --- | --- |
 | `EMAIL_RELATORIO_ENABLED` | `false` | Só `true` liga a rota |
 | `EMAIL_REMETENTE` | — | O mesmo do "Esqueci minha senha"; domínio verificado no SES |
-| `EMAIL_RELATORIO_LIMITE_DIARIO` | `10` | Envios por conta por dia UTC |
+| `EMAIL_RELATORIO_LIMITE_DIARIO` | `5` | Envios por conta por dia UTC |
 | `EMAIL_RELATORIO_LIMITE_GERAL` | `200` | Envios do servidor por dia UTC; mantenha abaixo da cota diária do SES |
 
 A mensagem sai como `Content.Raw` no `SendEmail` do SES v2, e isso exige a

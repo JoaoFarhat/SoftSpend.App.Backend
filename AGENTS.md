@@ -141,6 +141,20 @@ Cadeia de migrations:
     Gastos antigos ficam `NULL` ("não informado"), sem backfill. Sem ela,
     rotas de gasto e resumo da viagem falham com `Unknown column
     'gastos_dia.pago_por'`. O downgrade só derruba a coluna.
+20. `f4b8d2a6c0e3` — viagem compartilhada (base): tabela
+    `ciclo_participantes` (FKs para `ciclos` e `users` com `ON DELETE
+    CASCADE`, único `uix_ciclo_participante (ciclo_id, user_id)`) e
+    `gastos_dia.criado_por` (`String(36)` anulável, FK `ON DELETE SET NULL`,
+    indexada). Sem ela, qualquer rota de viagem, dia ou gasto falha com
+    `Table 'softspend.ciclo_participantes' doesn't exist`. O downgrade apaga a
+    tabela e a coluna; os gastos ficam.
+21. `a3c5e7b9d1f4` — convite da viagem compartilhada: tabela
+    `ciclo_convites` (só o HMAC do código, único
+    `uix_ciclo_convite_codigo_hmac`; `expires_at`, `usado_por` com FK `ON
+    DELETE SET NULL`, `usado_em`, `cancelado_em`; `ciclo_id` com `ON DELETE
+    CASCADE`). Sem ela, as rotas de convite falham com `Table
+    'softspend.ciclo_convites' doesn't exist`. O downgrade apaga a tabela;
+    quem já entrou continua participante.
 
 ## Relatório por e-mail (servidor)
 
@@ -149,7 +163,8 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
 `5/minute`, handler síncrono) manda o relatório como anexo pelo SES.
 
 - `RelatorioEmailRequest`: `EmailStr` só ASCII, sem `Nome <...>`, um
-  destinatário, `extra="forbid"`; senão 422. Ciclo de outro usuário 404.
+  destinatário, `extra="forbid"`; senão 422. Sem acesso à viagem (nem
+  dono nem convidado): 404.
 - Anexo: CSV = `gerar_csv` (bytes do export); PDF = `gerar_pdf(ciclo,
   links=False)` — miniatura sem o link "original" e sem assinar URL.
   Acima de 10 MB (`email_service.RELATORIO_MAX_BYTES`): `413
@@ -161,7 +176,7 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
   **Lança** `FalhaEnvioEmail`: a rota devolve a vaga e responde `503
   email_send_failed`.
 - `services/limite_email.py` (molde do `limite_ia.py`, tabela `uso_email`):
-  `EMAIL_RELATORIO_LIMITE_DIARIO` (10, por conta) e
+  `EMAIL_RELATORIO_LIMITE_DIARIO` (5, por conta) e
   `EMAIL_RELATORIO_LIMITE_GERAL` (200, servidor), `0` desliga; `429
   daily_email_limit` / `global_email_limit`. Conta travada antes do
   `geral`; recusa do `geral` desfaz as duas. Excluir a conta apaga as
@@ -249,6 +264,62 @@ Greenwich — por isso:
 - Fora do escopo: `CreditCardBill.closing_date`/`due_date` e a `date` das
   transações da fatura — já são datas de calendário, consistentes entre si.
 - Testes em `tests/test_data_do_dia.py`.
+
+## Viagem compartilhada (servidor)
+
+Spec: `docs/viagem-compartilhada.md` (base: regras 1 a 4, 10 e 11;
+conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
+
+- `services/acesso_ciclo.py` é o **único** lugar que decide o papel numa
+  viagem: `papel(db, ciclo_id, user_id)` → `dono` (`ciclos.id_usuario`),
+  `convidado` (linha em `ciclo_participantes`) ou `None`; `exigir_acesso`
+  (404) e `exigir_dono` (404, ou 403 `"Só quem criou a viagem pode fazer
+  isso"` para o convidado). `condicao_acesso` é a mesma regra em SQL, usada
+  pelo `ciclo_repository.get_user_ciclo_by_id` — quem não tem acesso não
+  acha nem trava a viagem. Rota nova de viagem, dia, gasto ou comprovante
+  passa por ela (o `test_lista_cobre_todas_as_rotas` cobra).
+- Convidado: lê viagem e dias, cria/edita/move/apaga qualquer gasto, anexa
+  e tira nota, exporta. Só o dono: `PUT`/`DELETE /ciclos/{id}`, criar dias
+  (um e lote) e `DELETE /dias/{id}`. Terceira conta: 404 em tudo.
+- Fora da função, de propósito: o resumo (`GET /usuario/ciclos/resumo`) sem
+  `compartilhadas=true` e a deduplicação de viagem por `client_id` seguem só
+  nas viagens próprias.
+- Convite (`services/convite_service.py`, `controllers/convite_controller.py`):
+  `POST /ciclos/{id}/convites` (dono, com assinatura; `201 {codigo,
+  expira_em}`) sorteia 8 caracteres sem 0/O/1/I, válidos 7 dias e uma
+  entrada, cancela os abertos e apaga os vencidos/cancelados sem uso há mais
+  de 30 dias naquela viagem (o usado fica para o reenvio);
+  `DELETE /ciclos/{id}/convites` (dono, sem
+  exigir assinatura — desvio deliberado da tarefa, é proteção contra código
+  vazado) cancela. O banco guarda só o HMAC
+  (`REFRESH_TOKEN_SECRET_KEY`); o código nunca vai para log.
+  `POST /convites/aceitar {codigo}` (assinatura de quem entra, `5/minute`):
+  errado, vencido, usado e cancelado dão o mesmo `400 invalid_invite_code`;
+  reenvio de quem já entrou, dono e quem já participa recebem a viagem (200)
+  sem gastar o código; 5 convidados: `409 trip_full`. O aceite trava a
+  viagem (`travar_ciclo_por_id`) e relê o convite com `FOR UPDATE`.
+- `GET /ciclos/{id}/participantes` (dono ou convidado): dono primeiro, só
+  `id`, `username`, `papel`, `entrou_em` — nunca e-mail.
+  `DELETE /ciclos/{id}/participantes/{user_id}`: dono remove qualquer
+  convidado, convidado só a si (403 para outro), dono sair é `400
+  owner_cannot_leave`, quem não participa 404.
+- `GET /usuario/ciclos/resumo?compartilhadas=true`: próprias e
+  compartilhadas na mesma ordem (`id` desc), com o mesmo cursor `antes_de`.
+  `CicloResponse` ganhou `papel` e `participantes` (nulo no resumo sem o
+  parâmetro, que não consulta participantes — `null` é "não carregado", não
+  "sem participantes"); `GastoResponse`, `lancado_por`
+  (`criado_por`; nulo = gasto antigo ou conta apagada).
+- `criar_gasto` grava `gastos_dia.criado_por`; a conciliação usa quem lançou
+  (`acesso_ciclo.conta_que_lancou`: `criado_por`, vazio = dono), não quem
+  editou — no gasto, na prévia da fatura e na volta em lote. A prévia com
+  `ciclo_id` aceita convidado e olha só os gastos dele;
+  confirmar e apagar vínculo seguem só do dono da transação. Nota do
+  convidado vai para `comprovantes/<dono>/`.
+- Participante apagado perde o acesso no pedido seguinte; conta do convidado
+  apagada deixa os gastos com `criado_por` vazio; dono apagando a viagem ou a
+  conta apaga tudo (cascata do banco — nos testes, `PRAGMA foreign_keys=ON`).
+- Testes em `tests/test_viagem_compartilhada.py` e
+  `tests/test_viagem_convite.py`.
 
 ## Resumo das viagens (servidor)
 
@@ -471,8 +542,9 @@ Somente contas `type=CREDIT` e `subtype=CREDIT_CARD` são importadas. Transaçõ
 são buscadas por `GET /v2/transactions` e vinculadas à fatura por
 `creditCardMetadata.billId` quando o Pluggy envia esse campo. Após a
 importação, `services/open_finance_reconciliation_service.py` compara gastos
-ainda não vinculados com transações do mesmo usuário usando valor exato,
-janela de data e similaridade textual. Na volta em lote, `conciliar_usuario`
+ainda não vinculados lançados pela mesma conta (`criado_por`, vazio = dono da
+viagem) com transações do mesmo usuário usando valor exato, janela de data e
+similaridade textual. Na volta em lote, `conciliar_usuario`
 lê as transações sem vínculo uma única vez e as indexa em memória por valor e
 dia; a criação/edição de um gasto individual segue consultando só a janela no
 banco. `GastoResponse` expõe
@@ -503,13 +575,14 @@ nem de `PLUGGY_*`:
   crédito ou com o Claude fora do ar só o PDF dá `503` — OFX e CSV
   funcionam). O log leva só tamanho, tempo, nº de compras e tokens de
   entrada/saída — nunca descrição, valor ou senha. Com `ciclo_id`
-  (ciclo de outro usuário: `404`), `services/fatura_service.marcar_previa`
-  preenche `dentro_da_viagem` (data entre o primeiro e o último dia do
-  ciclo), `dia_id` e `match` — a mesma `_pontuacao` da conciliação real,
-  com atribuição gulosa pela maior pontuação (um gasto casa com uma compra
-  só e vice-versa; `>= 80` sem empate `AUTO_MATCHED`, `65+` ou empate
-  `REVIEW`) sobre os gastos do ciclo ainda sem vínculo. Estorno e encargo
-  nunca casam.
+  (sem acesso à viagem: `404`; convidado aceito),
+  `services/fatura_service.marcar_previa` preenche `dentro_da_viagem`
+  (data entre o primeiro e o último dia do ciclo), `dia_id` e `match` — a
+  mesma `_pontuacao` da conciliação real, com atribuição gulosa pela maior
+  pontuação (um gasto casa com uma compra só e vice-versa; `>= 80` sem
+  empate `AUTO_MATCHED`, `65+` ou empate `REVIEW`) sobre os gastos do ciclo
+  ainda sem vínculo lançados pela mesma conta (`criado_por`, vazio = dono).
+  Estorno e encargo nunca casam.
 - `POST /api/faturas` recebe a `FaturaLida` da prévia já sem as compras
   descartadas, grava tudo de forma idempotente e roda `conciliar_usuario`.
   `services/fatura_service.py` acha ou cria o cartão por (usuário, emissor,
@@ -769,7 +842,7 @@ E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 | `SES_REGION` | `us-east-1` | Região do SES |
 | `SES_ACCESS_KEY_ID` / `SES_SECRET_ACCESS_KEY` | — | Opcionais; sem elas vale a cadeia padrão do boto3 (role da EC2) |
 | `EMAIL_RELATORIO_ENABLED` | `false` | Só `true` liga o relatório por e-mail (`docs/relatorio-por-email.md`); a role precisa de `ses:SendRawEmail` |
-| `EMAIL_RELATORIO_LIMITE_DIARIO` / `EMAIL_RELATORIO_LIMITE_GERAL` | `10` / `200` | Envios por conta e do servidor por dia UTC; `0` desliga |
+| `EMAIL_RELATORIO_LIMITE_DIARIO` / `EMAIL_RELATORIO_LIMITE_GERAL` | `5` / `200` | Envios por conta e do servidor por dia UTC; `0` desliga |
 
 ## TLS/HTTPS
 

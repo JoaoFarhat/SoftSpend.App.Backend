@@ -19,6 +19,17 @@ class Gasto(Base):
     moeda_original = Column(String(3), nullable=True)
     valor_original = Column(Numeric(12, 2), nullable=True)
     cotacao = Column(Numeric(14, 6), nullable=True)
+    # Quem lançou (viagem compartilhada). Vazio = gasto de antes da coluna,
+    # vale como do dono da viagem. A conta apagada vira NULL (`SET NULL` no
+    # banco) e o gasto fica na viagem. Migration f4b8d2a6c0e3.
+    criado_por = Column(
+        String(36),
+        ForeignKey(
+            "users.id", ondelete="SET NULL", name="fk_gastos_dia_criado_por"
+        ),
+        nullable=True,
+        index=True,
+    )
     # Quem pagou: PROPRIO (entra no "a reembolsar"), EMPRESA ou
     # ADIANTAMENTO; vazio é "não informado". Migration f7a9c3e1b5d4.
     pago_por = Column(String(12), nullable=True)
@@ -38,6 +49,12 @@ class Gasto(Base):
     @property
     def open_finance_status(self) -> str:
         return self.open_finance_match.status if self.open_finance_match else "PENDENTE"
+
+    @property
+    def lancado_por(self) -> str | None:
+        # Nome público de `criado_por` no `GastoResponse` (regra 8). Vazio =
+        # gasto antigo ou de conta apagada.
+        return self.criado_por
 
     @property
     def tem_comprovante(self) -> bool:
