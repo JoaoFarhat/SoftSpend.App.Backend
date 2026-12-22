@@ -149,9 +149,10 @@ def _redefinir(client, codigo, email=EMAIL, senha=NOVA_SENHA):
 
 def _mensagem_limite_conta(retry_after: int) -> str:
     minutos = max(1, (retry_after + 59) // 60)
+    unidade = "minuto" if minutos == 1 else "minutos"
     return (
         "Muitas tentativas de senha para este e-mail. "
-        f'Tente de novo em {minutos} minutos ou use "Esqueci minha senha".'
+        f'Tente de novo em {minutos} {unidade} ou use "Esqueci minha senha".'
     )
 
 
@@ -204,7 +205,7 @@ def test_depois_de_quinze_minutos_o_login_passa(ambiente):
     ainda_bloqueada = _login(client, senha=SENHA, ip="203.0.113.22")
     assert ainda_bloqueada.status_code == 429
     assert int(ainda_bloqueada.headers["Retry-After"]) == 10
-    assert "em 1 minutos" in ainda_bloqueada.json()["error"]
+    assert "em 1 minuto" in ainda_bloqueada.json()["error"]
 
     relogio.avancar(10)
     resposta = _login(client, senha=SENHA, ip="203.0.113.22")
