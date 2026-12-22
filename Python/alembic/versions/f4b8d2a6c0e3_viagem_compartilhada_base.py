@@ -1,7 +1,7 @@
 """viagem compartilhada (base): ciclo_participantes e gastos_dia.criado_por
 
 Revision ID: f4b8d2a6c0e3
-Revises: f4a6c8e0b2d4
+Revises: f7a9c3e1b5d4
 Create Date: 2026-12-21 00:00:00.000000
 
 `docs/viagem-compartilhada.md`, regras 1 e 11. Tabela nova
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'f4b8d2a6c0e3'
-down_revision: Union[str, None] = 'f4a6c8e0b2d4'
+down_revision: Union[str, None] = 'f7a9c3e1b5d4'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -1143,7 +1143,7 @@ def test_migration_desce_e_sobe_sem_perder_gastos(tmp_path):
         )
 
     modulo = _executar(engine, "downgrade")
-    assert modulo.down_revision == "f4a6c8e0b2d4"
+    assert modulo.down_revision == "f7a9c3e1b5d4"
     inspetor = inspect(engine)
     assert "ciclo_participantes" not in inspetor.get_table_names()
     assert "criado_por" not in {c["name"] for c in inspetor.get_columns("gastos_dia")}

@@ -30,6 +30,9 @@ class Gasto(Base):
         nullable=True,
         index=True,
     )
+    # Quem pagou: PROPRIO (entra no "a reembolsar"), EMPRESA ou
+    # ADIANTAMENTO; vazio é "não informado". Migration f7a9c3e1b5d4.
+    pago_por = Column(String(12), nullable=True)
 
     dia = relationship("Dia", back_populates="gastos")
     open_finance_match = relationship(
