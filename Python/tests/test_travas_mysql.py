@@ -1,0 +1,546 @@
+"""Ordem das travas num MySQL de verdade (job `migrations-mysql` do CI).
+
+O resto da suíte roda em SQLite, que ignora `SELECT ... FOR UPDATE`; a ordem
+ciclo → dia(s) por id crescente → gasto (`AGENTS.md`, "Deduplicação e
+`client_id`") só era exercida em produção, onde um erro de ordem vira
+deadlock (MySQL 1213) e 500 para quem usa. Sem `MYSQL_TESTE_URL` tudo aqui
+pula (fixture `mysql` de `mysql_teste.py`).
+
+Cada caso dispara dois pedidos de verdade pela API, em duas threads, cada um
+com a sua sessão e a sua conexão (o `get_db` real, com o `SessionLocal`
+apontado para o MySQL). Os dois pedidos param numa barreira logo antes da
+primeira trava da viagem — os dois já fizeram as leituras sem trava, e a
+foto do REPEATABLE READ de cada um é de antes do commit do outro — e então
+correm juntos para a trava; quem a pega segura um instante, para o outro
+ficar de fato esperando na fila do InnoDB.
+
+Para não pendurar o CI: `innodb_lock_wait_timeout` curto nas conexões da API,
+barreira com prazo e um prazo para cada caso inteiro.
+
+Conferido em todo caso: nenhum 500 (o deadlock 1213 sairia como 500 pelo
+handler global) e as contas da viagem fecham — `gasto_total` igual à soma dos
+gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os gastos
+dele.
+"""
+
+import importlib
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
+from decimal import Decimal
+
+import pytest
+from fastapi import Header
+from fastapi.testclient import TestClient
+from sqlalchemy import bindparam, create_engine, event, text
+from sqlalchemy.orm import sessionmaker
+
+from mysql_teste import mysql  # noqa: F401 (fixture)
+
+# Segundos que uma conexão da API espera por uma trava antes de desistir
+# (padrão do MySQL: 50). Esperar mais que isso já é defeito.
+ESPERA_TRAVA = 5
+# Prazo da barreira: se um dos pedidos nunca chegar à trava, o outro segue.
+ESPERA_BARREIRA = 5
+# Prazo de cada caso inteiro (os dois pedidos).
+PRAZO_CASO = 30
+# Quanto quem pega a trava a segura antes de seguir.
+SEGURA_TRAVA = 0.3
+
+
+# ------------------------------------------------------------------ ambiente
+
+
+class _Api:
+    def __init__(self, app, engine):
+        self.app = app
+        self.engine = engine
+        self.usuarios: list[str] = []
+
+    def usuario(self, papel: str) -> str:
+        user_id = f"trava-{uuid.uuid4().hex[:12]}-{papel}"
+        with self.engine.begin() as conexao:
+            conexao.execute(
+                text(
+                    "INSERT INTO users (id, nome, username, email, senha_hash) "
+                    "VALUES (:id, :nome, :id, :email, 'hash')"
+                ),
+                {"id": user_id, "nome": papel, "email": f"{user_id}@example.com"},
+            )
+        self.usuarios.append(user_id)
+        return user_id
+
+    def como(self, user_id: str) -> TestClient:
+        # Um cliente por pedido; a conta vai num cabeçalho (ver `_usuario`),
+        # porque dois pedidos de contas diferentes correm ao mesmo tempo.
+        return TestClient(
+            self.app,
+            raise_server_exceptions=False,
+            headers={"X-Usuario-Teste": user_id},
+        )
+
+    def apagar_tudo(self):
+        """Apaga o que os testes gravaram, para não sobrar nada no banco.
+
+        `test_migrations_mysql.py` conta linhas de `dias`,
+        `ciclo_participantes` e `ciclo_convites` do banco inteiro.
+        """
+        if not self.usuarios:
+            return
+        ids = {"ids": self.usuarios}
+        comandos = [
+            "DELETE g FROM gastos_dia g JOIN dias d ON g.dia_id = d.id "
+            "JOIN ciclos c ON d.ciclo_id = c.id WHERE c.id_usuario IN :ids",
+            "DELETE d FROM dias d JOIN ciclos c ON d.ciclo_id = c.id "
+            "WHERE c.id_usuario IN :ids",
+            # Convites e participantes saem pela cascata do banco.
+            "DELETE FROM ciclos WHERE id_usuario IN :ids",
+            "DELETE FROM users WHERE id IN :ids",
+        ]
+        with self.engine.begin() as conexao:
+            for comando in comandos:
+                conexao.execute(
+                    text(comando).bindparams(bindparam("ids", expanding=True)), ids
+                )
+
+
+def _usuario(x_usuario_teste: str = Header()) -> str:
+    return x_usuario_teste
+
+
+@pytest.fixture
+def api(mysql, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("SECRET_KEY", "access-secret-com-pelo-menos-32-chars!!")
+    monkeypatch.setenv(
+        "REFRESH_TOKEN_SECRET_KEY", "refresh-secret-com-pelo-menos-32-chars!"
+    )
+    monkeypatch.delenv("OPEN_FINANCE_ENABLED", raising=False)
+    monkeypatch.delenv("BILLING_ENFORCEMENT", raising=False)
+    sys.modules.pop("main", None)
+    app = importlib.import_module("main").app
+
+    import database
+    import limiter as limiter_module
+    from dependencies import get_current_user_id
+
+    monkeypatch.setattr(limiter_module.limiter, "enabled", False)
+
+    # Engine própria da API: o evento de conexão vale para toda conexão nova
+    # (as do `mysql` já podem estar no pool sem ele).
+    engine = create_engine(mysql.url, pool_size=10, pool_pre_ping=True)
+
+    @event.listens_for(engine, "connect")
+    def _espera_curta(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute(f"SET SESSION innodb_lock_wait_timeout = {ESPERA_TRAVA}")
+        cursor.close()
+
+    # O `get_db` de verdade (com a conferência da unidade de trabalho que o
+    # `conftest` liga), só apontado para o MySQL.
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    app.dependency_overrides[get_current_user_id] = _usuario
+
+    ambiente = _Api(app, engine)
+    try:
+        yield ambiente
+    finally:
+        app.dependency_overrides.clear()
+        try:
+            ambiente.apagar_tudo()
+        finally:
+            engine.dispose()
+
+
+# ------------------------------------------------------------- a corrida
+
+
+class _Barreira:
+    """Segura os dois primeiros pedidos na primeira trava da viagem.
+
+    Troca `ciclo_repository.get_user_ciclo_by_id` (com `para_atualizar`) e
+    `ciclo_repository.travar_ciclo_por_id`: as duas primeiras chamadas que
+    travam esperam uma pela outra; quem pega a trava a segura um instante.
+    As chamadas seguintes (inclusive as dos pedidos de preparo, antes de
+    `ligar`) passam direto.
+
+    Com `primeiro` (um `user_id`), a ordem deixa de ser sorte: o pedido
+    dessa conta pega a trava, e só então o outro pede a dele (e fica na fila
+    do InnoDB até o primeiro fazer commit). Por isso os casos com ordem fixa
+    usam contas diferentes nos dois pedidos (dono e convidado).
+    """
+
+    def __init__(self, monkeypatch, primeiro: str | None = None):
+        from repositories import ciclo_repository
+
+        self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
+        self.primeiro = primeiro
+        self._primeiro_travou = threading.Event()
+        self._lock = threading.Lock()
+        self._restantes = 0
+        self.chegaram = 0
+
+        original_get = ciclo_repository.get_user_ciclo_by_id
+        original_travar = ciclo_repository.travar_ciclo_por_id
+
+        def get_user_ciclo_by_id(db, ciclo_id, user_id, para_atualizar=False, **kw):
+            if not para_atualizar:
+                return original_get(db, ciclo_id, user_id, **kw)
+            return self._na_vez(
+                lambda: original_get(db, ciclo_id, user_id, para_atualizar=True, **kw),
+                user_id,
+            )
+
+        def travar_ciclo_por_id(db, ciclo_id):
+            return self._na_vez(lambda: original_travar(db, ciclo_id), None)
+
+        monkeypatch.setattr(ciclo_repository, "get_user_ciclo_by_id", get_user_ciclo_by_id)
+        monkeypatch.setattr(ciclo_repository, "travar_ciclo_por_id", travar_ciclo_por_id)
+
+    def ligar(self):
+        with self._lock:
+            self._restantes = 2
+
+    def _na_vez(self, travar, quem):
+        with self._lock:
+            segurar = self._restantes > 0
+            if segurar:
+                self._restantes -= 1
+                self.chegaram += 1
+        if not segurar:
+            return travar()
+        try:
+            self.barreira.wait()
+        except threading.BrokenBarrierError:
+            pass
+        if self.primeiro is not None and quem != self.primeiro:
+            # Espera o primeiro estar com a trava; o pedido daqui fica na fila.
+            self._primeiro_travou.wait(ESPERA_BARREIRA)
+        resultado = travar()
+        if quem == self.primeiro:
+            self._primeiro_travou.set()
+        time.sleep(SEGURA_TRAVA)
+        return resultado
+
+
+def _ao_mesmo_tempo(barreira: _Barreira, *pedidos):
+    """Roda os pedidos em duas threads e devolve as respostas, na ordem."""
+    barreira.ligar()
+    executor = ThreadPoolExecutor(max_workers=len(pedidos))
+    try:
+        futuros = [executor.submit(pedido) for pedido in pedidos]
+        _, pendentes = wait(futuros, timeout=PRAZO_CASO)
+        if pendentes:
+            pytest.fail(f"Pedido pendurado por mais de {PRAZO_CASO} s (trava presa?)")
+        respostas = [futuro.result() for futuro in futuros]
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    # Os dois chegaram à trava juntos: sem isso o caso não testou corrida.
+    assert barreira.chegaram == 2
+    assert not barreira.barreira.broken, "um dos pedidos não chegou à trava"
+    for resposta in respostas:
+        assert resposta.status_code != 500, resposta.text
+    return respostas
+
+
+# ------------------------------------------------------------- conferência
+
+
+def _confere_contas(api: _Api, ciclo_id: int):
+    """`gasto_total` = soma dos gastos; `saldo` do dia = `diaria` - gastos dele."""
+    with api.engine.connect() as conexao:
+        diaria, gasto_total = conexao.execute(
+            text("SELECT diaria, gasto_total FROM ciclos WHERE id = :id"),
+            {"id": ciclo_id},
+        ).one()
+        dias = conexao.execute(
+            text(
+                "SELECT d.id, d.saldo, COALESCE(SUM(g.valor), 0) "
+                "FROM dias d LEFT JOIN gastos_dia g ON g.dia_id = d.id "
+                "WHERE d.ciclo_id = :id GROUP BY d.id, d.saldo"
+            ),
+            {"id": ciclo_id},
+        ).all()
+    soma = sum((Decimal(gastos) for _, _, gastos in dias), Decimal("0"))
+    assert Decimal(gasto_total) == soma
+    for dia_id, saldo, gastos in dias:
+        assert Decimal(saldo) == Decimal(diaria) - Decimal(gastos), f"dia {dia_id}"
+    return gasto_total, {dia_id: Decimal(saldo) for dia_id, saldo, _ in dias}
+
+
+def _gastos(api: _Api, ciclo_id: int) -> list[tuple]:
+    with api.engine.connect() as conexao:
+        return [
+            tuple(linha)
+            for linha in conexao.execute(
+                text(
+                    "SELECT g.id, g.dia_id, g.client_id, g.valor FROM gastos_dia g "
+                    "JOIN dias d ON g.dia_id = d.id WHERE d.ciclo_id = :id "
+                    "ORDER BY g.id"
+                ),
+                {"id": ciclo_id},
+            )
+        ]
+
+
+# ------------------------------------------------------------------ preparo
+
+
+def _viagem(api: _Api, dono: str, dias: int = 2) -> dict:
+    cliente = api.como(dono)
+    ciclo = cliente.post(
+        "/ciclos",
+        json={
+            "client_id": f"ciclo-{uuid.uuid4().hex[:12]}",
+            "valor_total": "700.00",
+            "periodo": "01/11/2026 a 07/11/2026",
+            "diaria": "100.00",
+            "titulo": "Viagem das travas",
+        },
+    )
+    assert ciclo.status_code == 200, ciclo.text
+    ciclo_id = ciclo.json()["id"]
+    ids = []
+    for n in range(dias):
+        dia = cliente.post(
+            f"/ciclos/{ciclo_id}/dias",
+            json={
+                "client_id": f"dia-{uuid.uuid4().hex[:12]}",
+                "data": f"2026-11-0{n + 1}T03:00:00Z",
+            },
+        )
+        assert dia.status_code == 200, dia.text
+        ids.append(dia.json()["id"])
+    return {"ciclo": ciclo_id, "dias": ids}
+
+
+def _convidar(api: _Api, ciclo_id: int, user_id: str):
+    """Participante direto na tabela (a entrada pelo código é o caso 3)."""
+    with api.engine.begin() as conexao:
+        conexao.execute(
+            text(
+                "INSERT INTO ciclo_participantes (ciclo_id, user_id, entrou_em) "
+                "VALUES (:ciclo, :user, '2026-12-21 00:00:00')"
+            ),
+            {"ciclo": ciclo_id, "user": user_id},
+        )
+
+
+def _gasto(cliente: TestClient, dia_id: int, valor: str, client_id: str | None = None):
+    resposta = cliente.post(
+        f"/dias/{dia_id}/gastos",
+        json={
+            "client_id": client_id or f"gasto-{uuid.uuid4().hex[:12]}",
+            "titulo": "Almoço",
+            "valor": valor,
+            "categoria": "ALIMENTACAO",
+        },
+    )
+    assert resposta.status_code == 200, resposta.text
+    return resposta.json()
+
+
+# -------------------------------------------------------------------- casos
+
+
+_DEFEITO_CASCATA_DO_DIA = (
+    "Defeito achado por este teste (não corrigido aqui): com o PUT primeiro, "
+    "o `remover_dia` faz `db.delete(dia)` e a cascata do ORM (`Dia.gastos`, "
+    "delete-orphan, sem passive_deletes) carrega `dia.gastos` com leitura sem "
+    "trava — a foto do REPEATABLE READ, de antes do commit do PUT, ainda mostra "
+    "o gasto movido em A. O gasto é apagado de B sem descontar `gasto_total` "
+    "nem devolver o `saldo` de B."
+)
+
+
+@pytest.mark.parametrize(
+    "primeiro",
+    [
+        "apagar",
+        pytest.param(
+            "mover",
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason=_DEFEITO_CASCATA_DO_DIA
+            ),
+        ),
+    ],
+)
+def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primeiro):
+    """(1) `PUT /gastos/{id}` de A para B junto com `DELETE /dias/{A}`.
+
+    O convidado move o gasto e o dono apaga o dia (contas diferentes para a
+    ordem ser fixada, uma rodada em cada ordem). Se o DELETE pega a viagem
+    primeiro, o gasto some com A e o PUT recebe 404; se o PUT, o gasto já
+    está em B quando o DELETE apaga A, e fica. Nos dois, nada de deadlock e
+    as contas fecham.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    cliente = api.como(dono)
+    movido = _gasto(cliente, dia_a, "30.00")
+    _gasto(cliente, dia_a, "10.00")
+    fica = _gasto(cliente, dia_b, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=convidado if primeiro == "mover" else dono
+    )
+
+    mover, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).put(
+            f"/gastos/{movido['id']}",
+            json={
+                "titulo": "Almoço",
+                "valor": "30.00",
+                "categoria": "ALIMENTACAO",
+                "dia_id": dia_b,
+            },
+        ),
+        lambda: api.como(dono).delete(f"/dias/{dia_a}"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    gastos = {gasto_id: dia for gasto_id, dia, _, _ in _gastos(api, v["ciclo"])}
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert list(saldos) == [dia_b]
+    if primeiro == "mover":
+        assert mover.status_code == 200, mover.text
+        assert gastos == {movido["id"]: dia_b, fica["id"]: dia_b}
+        assert gasto_total == Decimal("35.00")
+    else:
+        assert mover.status_code == 404, mover.text
+        assert gastos == {fica["id"]: dia_b}
+        assert gasto_total == Decimal("5.00")
+
+
+def test_dois_gastos_com_o_mesmo_client_id_ao_mesmo_tempo(api, monkeypatch):
+    """(2) Dois `POST /dias/{id}/gastos` com o mesmo `client_id`: um gasto só.
+
+    O segundo pedido tirou a foto antes do commit do primeiro, então a busca
+    por `client_id` não acha nada, o insert esbarra no unique e a releitura
+    com `FOR UPDATE` devolve o gasto do primeiro.
+    """
+    dono = api.usuario("dono")
+    v = _viagem(api, dono, dias=1)
+    (dia,) = v["dias"]
+    client_id = f"gasto-{uuid.uuid4().hex[:12]}"
+    corpo = {
+        "client_id": client_id,
+        "titulo": "Jantar",
+        "valor": "25.50",
+        "categoria": "ALIMENTACAO",
+    }
+    barreira = _Barreira(monkeypatch)
+
+    primeira, segunda = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).post(f"/dias/{dia}/gastos", json=corpo),
+        lambda: api.como(dono).post(f"/dias/{dia}/gastos", json=corpo),
+    )
+
+    assert primeira.status_code == 200, primeira.text
+    assert segunda.status_code == 200, segunda.text
+    assert primeira.json()["id"] == segunda.json()["id"]
+    gastos = _gastos(api, v["ciclo"])
+    assert [(cid, valor) for _, _, cid, valor in gastos] == [
+        (client_id, Decimal("25.50"))
+    ]
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("25.50")
+    assert saldos == {dia: Decimal("74.50")}
+
+
+def test_dois_aceites_do_mesmo_convite_por_contas_diferentes(api, monkeypatch):
+    """(3) Dois `POST /convites/aceitar` com o mesmo código: um entra.
+
+    Os dois leram o convite ainda aberto; o segundo, ao travar a viagem e
+    reler o convite com `FOR UPDATE`, o vê usado e recebe
+    `400 invalid_invite_code`.
+    """
+    dono = api.usuario("dono")
+    primeiro = api.usuario("convidado1")
+    segundo = api.usuario("convidado2")
+    v = _viagem(api, dono, dias=1)
+    _gasto(api.como(dono), v["dias"][0], "12.00")
+    gerado = api.como(dono).post(f"/ciclos/{v['ciclo']}/convites")
+    assert gerado.status_code == 201, gerado.text
+    codigo = gerado.json()["codigo"]
+    barreira = _Barreira(monkeypatch)
+
+    respostas = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(primeiro).post("/convites/aceitar", json={"codigo": codigo}),
+        lambda: api.como(segundo).post("/convites/aceitar", json={"codigo": codigo}),
+    )
+
+    assert sorted(r.status_code for r in respostas) == [200, 400], [
+        r.text for r in respostas
+    ]
+    entrou = primeiro if respostas[0].status_code == 200 else segundo
+    recusada = next(r for r in respostas if r.status_code == 400)
+    assert recusada.json()["error"] == "invalid_invite_code"
+    with api.engine.connect() as conexao:
+        participantes = conexao.execute(
+            text("SELECT user_id FROM ciclo_participantes WHERE ciclo_id = :id"),
+            {"id": v["ciclo"]},
+        ).scalars().all()
+        usado_por = conexao.execute(
+            text("SELECT usado_por FROM ciclo_convites WHERE ciclo_id = :id"),
+            {"id": v["ciclo"]},
+        ).scalar_one()
+    assert participantes == [entrou]
+    assert usado_por == entrou
+    gasto_total, _ = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("12.00")
+
+
+@pytest.mark.parametrize("primeiro", ["editar", "lancar"])
+def test_editar_a_viagem_enquanto_um_gasto_e_lancado(api, monkeypatch, primeiro):
+    """(4) `PUT /ciclos/{id}` (diária 100 → 150) junto com um gasto novo.
+
+    O dono edita e o convidado lança (contas diferentes para fixar a ordem,
+    uma rodada em cada). O PUT ajusta o saldo de todos os dias com UPDATE
+    relativo e o gasto desconta com `saldo - valor`: em qualquer ordem, o
+    saldo final é a diária nova menos os gastos.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    _gasto(api.como(dono), dia_a, "10.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "editar" else convidado
+    )
+
+    editar, lancar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).put(
+            f"/ciclos/{v['ciclo']}",
+            json={
+                "valor_total": "1050.00",
+                "periodo": "01/11/2026 a 07/11/2026",
+                "diaria": "150.00",
+                "titulo": "Viagem das travas",
+            },
+        ),
+        lambda: api.como(convidado).post(
+            f"/dias/{dia_a}/gastos",
+            json={
+                "client_id": f"gasto-{uuid.uuid4().hex[:12]}",
+                "titulo": "Táxi",
+                "valor": "20.00",
+                "categoria": "TRANSPORTE",
+            },
+        ),
+    )
+
+    assert editar.status_code == 200, editar.text
+    assert lancar.status_code == 200, lancar.text
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("30.00")
+    assert saldos == {dia_a: Decimal("120.00"), dia_b: Decimal("150.00")}

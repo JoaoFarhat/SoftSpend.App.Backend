@@ -960,7 +960,10 @@ Para evitar criação duplicada quando o app não recebe a resposta do `POST` (e
   coisa; então travam o ciclo, os dias (atual e novo) por id crescente e o
   gasto. Se o gasto mudou de dia no meio, refazem uma vez (o ciclo já travado
   não é travado de novo) e depois respondem 409. `DELETE /ciclos/{id}` trava o
-  ciclo antes da cascata do ORM. Testes em `tests/test_remover_dia_corrida.py`.
+  ciclo antes da cascata do ORM. Testes em `tests/test_remover_dia_corrida.py`
+  (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql.py` (job
+  `migrations-mysql`; dois pedidos reais em duas threads, fixture comum em
+  `tests/mysql_teste.py`).
 - As tabelas têm unique constraints por `client_id` + entidade pai:
   - `uix_ciclo_client_id_usuario`
   - `uix_dia_client_id_ciclo`
