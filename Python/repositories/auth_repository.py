@@ -37,6 +37,11 @@ def excluir_usuario_por_id(db: Session, user_id: str) -> None:
     usuario = buscar_por_id(db, user_id)
     if not usuario:
         raise ValueError("Usuario nao encontrado")
+    # `uso_email` não tem FK para `users` (a linha `geral` não é de ninguém),
+    # então o cascade não alcança: as linhas da conta saem aqui.
+    db.query(models.UsoEmail).filter(models.UsoEmail.escopo == user_id).delete(
+        synchronize_session=False
+    )
     db.delete(usuario)
 
 

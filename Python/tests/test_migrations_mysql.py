@@ -159,6 +159,49 @@ def test_reserva_ate_o_teto_e_429_na_seguinte_num_mysql_de_verdade(
     assert n == 2
 
 
+def test_teto_de_email_por_conta_e_geral_num_mysql_de_verdade(mysql, monkeypatch):
+    """`limite_email`: o caminho com sentinela `teto + 1` só existe no MySQL.
+
+    Reserva que chega ao teto passa; a seguinte da conta é 429
+    `daily_email_limit`. A recusa do `geral` desfaz a reserva da conta na
+    mesma transação, e o `devolver` desce as duas linhas.
+    """
+    monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_DIARIO", "2")
+    monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_GERAL", "3")
+    from services import limite_email
+
+    hoje = date(2026, 12, 21)
+    with mysql.begin() as conexao:
+        conexao.execute(text("DELETE FROM uso_email WHERE dia = '2026-12-21'"))
+
+    def n(escopo: str) -> int:
+        with mysql.connect() as conexao:
+            return conexao.execute(
+                text(
+                    "SELECT n FROM uso_email WHERE escopo = :escopo "
+                    "AND dia = '2026-12-21'"
+                ),
+                {"escopo": escopo},
+            ).scalar() or 0
+
+    with Session(mysql) as db:
+        limite_email.contar(db, "conta-1", hoje=hoje)
+        limite_email.contar(db, "conta-1", hoje=hoje)
+        with pytest.raises(HTTPException) as erro:
+            limite_email.contar(db, "conta-1", hoje=hoje)
+        assert erro.value.detail == limite_email.ERRO_LIMITE_CONTA
+        assert (n("conta-1"), n("geral")) == (2, 2)
+
+        limite_email.contar(db, "conta-2", hoje=hoje)
+        with pytest.raises(HTTPException) as erro:
+            limite_email.contar(db, "conta-2", hoje=hoje)
+        assert erro.value.detail == limite_email.ERRO_LIMITE_GERAL
+        assert (n("conta-2"), n("geral")) == (1, 3)
+
+        limite_email.devolver(db, "conta-2", hoje)
+        assert (n("conta-2"), n("geral")) == (0, 2)
+
+
 def test_migrations_num_mysql_de_verdade(mysql):
     config = _config()
     command.stamp(config, "head")
@@ -225,6 +268,10 @@ def test_migrations_num_mysql_de_verdade(mysql):
     tabelas = inspect(mysql).get_table_names()
     assert "google_notificacoes" in tabelas
     assert "uso_ia" in tabelas
+    assert inspect(mysql).get_pk_constraint("uso_email")["constrained_columns"] == [
+        "escopo",
+        "dia",
+    ]
     assert inspect(mysql).get_pk_constraint("uso_ia")["constrained_columns"] == [
         "usuario_id",
         "tipo",

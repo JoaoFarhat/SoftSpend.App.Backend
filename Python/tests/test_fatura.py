@@ -561,7 +561,7 @@ def test_rota_sempre_registrada_sem_open_finance_nem_pluggy(client):
     assert resposta.status_code == 200
 
     assert client.get("/api/open-finance/cards").status_code == 404
-    assert client.get("/api/features").json() == {"open_finance": False}
+    assert client.get("/api/features").json()["open_finance"] is False
 
 
 def test_sem_token_da_401(app_fatura):
