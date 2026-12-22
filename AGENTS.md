@@ -510,8 +510,6 @@ backend não envia mais `webhookUrl` no connect token e `PLUGGY_WEBHOOK_URL`
 saiu de uso. Se algum ambiente já usou `?token=`, trate o valor como vazado e
 gere um segredo novo ao cadastrar o header.
 
- `item/created`, `item/updated`,
-
 O webhook grava antes de responder (`services/pluggy_eventos_service.py`,
 tabela `pluggy_eventos`): valida o segredo (só no header), grava o corpo cru com o
 `eventId` (único; sem ele, o sha256 do corpo) e só responde 200 depois do
@@ -569,8 +567,6 @@ banco. `GastoResponse` expõe
 `open_finance_status` (`PENDENTE`, `AUTO_MATCHED`, `REVIEW` ou `CONFIRMED`) e
 o detalhe em `open_finance_match`. Testes em
 `tests/test_open_finance_conciliacao.py`.
-
-no app: ver `JoaoFarhat/SoftSpend`.
 
 Importar fatura por arquivo (`docs/cartao-sem-open-finance.md` §2, tarefas S1
 e S2). Todas as rotas ficam em `controllers/fatura_controller.py` sob
@@ -633,8 +629,6 @@ compras ainda não gravadas por um adaptador (`_CompraComoTransacao`).
 `gasto_service.criar_gasto` chama `conciliar_gasto` ao gravar o gasto: um gasto
 sincronizado depois da importação da fatura pode ganhar o vínculo sem uma
 chamada extra a `/conciliar` (o endpoint continua disponível para reprocessar).
-
-no app: ver `JoaoFarhat/SoftSpend`.
 
 Assinatura AS1 (`docs/publicacao.md` §1.4; decisões de 13/11: 14 dias
 grátis, sem assinatura bloqueia ciclo novo, IA, importar fatura e exportar).
@@ -834,8 +828,6 @@ do e-mail validado e posto inteiro em minúsculas — nunca o e-mail — e no
 máximo 50 mil chaves, descartando as mais velhas. Testes em
 `tests/test_limite_login.py`.
 
-no app: ver `JoaoFarhat/SoftSpend`.
-
 Esqueci minha senha (`services/redefinicao_senha_service.py`, código de 6
 dígitos, mesmo contrato do Safeel):
 
@@ -849,8 +841,6 @@ dígitos, mesmo contrato do Safeel):
   apagam o código (gravadas com `commit` antes do erro, senão o `get_db`
   desfaria). `nova_senha` segue a regra do cadastro (`_validar_senha_forte`).
 - Ambas com 5/min por IP.
-
-no app: ver `JoaoFarhat/SoftSpend`.
 
 E-mail (`services/email_service.py`, AWS SES v2 via boto3):
 
@@ -998,8 +988,6 @@ gasto), o que evita objetos órfãos no bucket. Fluxos suportados no app:
 O servidor aceita imagem de até 10 MB no `POST /gastos/{id}/comprovante` (o mesmo
 teto do PDF; o `POST /gastos/extrair` segue com 5 MB). A redução para 1280px
 existe só para a requisição do OCR.
-
-no app: ver `JoaoFarhat/SoftSpend`.
 
 A limpeza do bucket fica em `services/comprovante_cleanup.py`, via listeners do
 SQLAlchemy registrados no import feito pelo `main.py`. O `after_delete` anota as
