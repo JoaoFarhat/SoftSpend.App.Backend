@@ -84,6 +84,9 @@ jobs:
     needs: [test, migrations-mysql]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-producao
+      cancel-in-progress: false
     # A migration roda dentro do SSH: um MySQL que nao responde nao pode
     # prender o deploy pelas 6h padrao do Actions.
     timeout-minutes: 15

@@ -19,7 +19,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 import models
+from database import transacional, unidade_de_trabalho
 from dtos.fatura import MAXIMO_COMPRAS, FaturaLida, MatchPrevia
+from dtos.open_finance import CreditCardBillResponse
+from repositories import open_finance_repository
 from repositories.paginacao import paginar_desc
 from services import acesso_ciclo, open_finance_reconciliation_service
 from services.dia_calendario import data_do_dia
@@ -310,6 +313,48 @@ def _transaction_id(user_id: str, account_id: str, compra, ordem: int) -> str:
     )
     digest = hashlib.sha256(base.encode("utf-8")).hexdigest()
     return f"fatura:{digest[:57]}"
+
+
+def importar(
+    session: Session, user_id: str, lida: FaturaLida
+) -> models.CreditCardBill:
+    """`POST /api/faturas`: grava a fatura, concilia e devolve o detalhe.
+
+    Uma unidade de trabalho só: se a conciliação falhar, a fatura também
+    não fica gravada. A gravação vem primeiro de propósito — na corrida ela
+    desfaz a transação inteira para enxergar a linha do outro pedido, o que
+    só é seguro antes de qualquer outra escrita. As compras da resposta são
+    lidas depois do commit (já com os vínculos novos).
+    """
+    with unidade_de_trabalho(session):
+        fatura = gravar_fatura(session, user_id, lida)
+        open_finance_reconciliation_service.conciliar_usuario(session, user_id)
+    return open_finance_repository.fatura_com_transacoes(session, user_id, fatura)
+
+
+def conciliar_importada(
+    session: Session, user_id: str, fatura_id: int
+) -> models.CreditCardBill | None:
+    """`POST /api/faturas/{id}/conciliar`; `None` se a fatura não é do usuário."""
+    with unidade_de_trabalho(session):
+        fatura = buscar_importada(session, user_id, fatura_id)
+        if fatura is None:
+            return None
+        open_finance_reconciliation_service.conciliar_usuario(session, user_id)
+    return open_finance_repository.fatura_com_transacoes(session, user_id, fatura)
+
+
+@transacional
+def apagar_importada_do_usuario(
+    session: Session, user_id: str, fatura_id: int
+) -> CreditCardBillResponse | None:
+    """`DELETE /api/faturas/{id}`: devolve a fatura como era, ou `None`."""
+    fatura = buscar_importada(session, user_id, fatura_id)
+    if fatura is None:
+        return None
+    resposta = CreditCardBillResponse.model_validate(fatura)
+    apagar_importada(session, fatura)
+    return resposta
 
 
 def gravar_fatura(

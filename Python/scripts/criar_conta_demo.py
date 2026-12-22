@@ -23,6 +23,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import models
+from database import unidade_de_trabalho
 from dtos.auth import RegisterRequest
 from enums.categoria_enum import Categoria
 from repositories import auth_repository
@@ -151,9 +152,11 @@ def criar_conta_demo(
         dados = dados.model_copy(
             update={"username": _username_livre(db, dados.username)}
         )
-    usuario = auth_service.registrar(db, dados)
-    _criar_viagem(db, usuario, hoje or date.today())
-    db.commit()
+    # Conta e viagem na mesma unidade de trabalho: o `registrar` entra nela
+    # em vez de confirmar sozinho, e uma falha na viagem não deixa a conta.
+    with unidade_de_trabalho(db):
+        usuario = auth_service.registrar(db, dados)
+        _criar_viagem(db, usuario, hoje or date.today())
     return usuario
 
 

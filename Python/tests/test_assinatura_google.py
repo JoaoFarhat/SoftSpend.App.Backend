@@ -272,12 +272,81 @@ def test_compra_sem_conta_externa_403(ambiente):
 
 
 def test_usuario_sem_linha_403_sem_criar(ambiente):
-    ambiente.fake.compras[TOKEN_A] = _compra(conta="qualquer")
+    ambiente.fake.compras[TOKEN_A] = _compra(conta=ambiente.token(USER_B))
     resposta = ambiente.como(USER_A).post(
         "/api/assinatura/google", json={"purchase_token": TOKEN_A, "produto": MENSAL}
     )
     assert resposta.status_code == 403
     assert ambiente.linha(USER_A) is None
+
+
+def _apagar_conta(amb, user_id):
+    resposta = amb.como(user_id).delete("/auth/conta")
+    assert resposta.status_code == 204, resposta.text
+    assert amb.linha(user_id) is None
+
+
+def test_conta_apagada_restaura_na_conta_nova(ambiente, monkeypatch, caplog):
+    """§9.3.1: A compra, apaga a conta; B manda a mesma compra (com o
+    `obfuscatedExternalAccountId` de A) e ganha o acesso. O aviso seguinte
+    da compra atualiza a linha de B."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("BILLING_ENFORCEMENT", "on")
+    token_a = ambiente.token(USER_A)
+    assert ambiente.comprar(USER_A).status_code == 200
+    _apagar_conta(ambiente, USER_A)
+
+    resposta = ambiente.como(USER_B).post(
+        "/api/assinatura/google", json={"purchase_token": TOKEN_A, "produto": MENSAL}
+    )
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    assert (corpo["status"], corpo["tem_acesso"], corpo["loja"]) == ("active", True, "google")
+    linha_b = ambiente.linha(USER_B)
+    assert linha_b.google_purchase_token == TOKEN_A
+    assert linha_b.app_account_token.lower() != token_a.lower()
+
+    # Reenviar pela conta B continua passando.
+    de_novo = ambiente.como(USER_B).post(
+        "/api/assinatura/google", json={"purchase_token": TOKEN_A, "produto": MENSAL}
+    )
+    assert de_novo.status_code == 200, de_novo.text
+
+    # O aviso seguinte (renovação) atualiza a linha de B.
+    novo_vencimento = _agora_real() + timedelta(days=60)
+    ambiente.fake.compras[TOKEN_A].expira_em = novo_vencimento
+    assert ambiente.webhook(_mensagem("m-b", tipo=2)).status_code == 200
+    linha_b = ambiente.linha(USER_B)
+    assert abs(linha_b.google_expira_em - novo_vencimento) < timedelta(seconds=1)
+
+    textos = _textos_de_log(caplog)
+    assert any("Compra do Google com token de conta apagada" in t for t in textos)
+    assert not [t for t in textos if token_a.lower() in t.lower() or TOKEN_A in t]
+
+
+def test_conta_apagada_conta_nova_sem_linha_cria_a_linha(ambiente):
+    """B nunca chamou o GET: a linha é criada ao aceitar a compra."""
+    assert ambiente.comprar(USER_A).status_code == 200
+    _apagar_conta(ambiente, USER_A)
+    resposta = ambiente.como(USER_B).post(
+        "/api/assinatura/google", json={"purchase_token": TOKEN_A, "produto": MENSAL}
+    )
+    assert resposta.status_code == 200, resposta.text
+    assert ambiente.linha(USER_B).google_purchase_token == TOKEN_A
+
+
+def test_token_de_conta_que_existe_continua_403(ambiente):
+    """Mesmo cenário, mas A não foi apagada e a compra ainda não está ligada:
+    B recebe 403 e nada muda."""
+    ambiente.token(USER_B)
+    ambiente.fake.compras[TOKEN_A] = _compra(conta=ambiente.token(USER_A))
+    resposta = ambiente.como(USER_B).post(
+        "/api/assinatura/google", json={"purchase_token": TOKEN_A, "produto": MENSAL}
+    )
+    assert resposta.status_code == 403
+    assert ambiente.linha(USER_B).google_purchase_token is None
+    assert ambiente.linha(USER_A).google_purchase_token is None
+    assert ambiente.fake.confirmadas == []
 
 
 def test_token_ja_de_outro_usuario_409(ambiente):

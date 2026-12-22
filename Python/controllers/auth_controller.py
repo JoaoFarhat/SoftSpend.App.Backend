@@ -12,8 +12,14 @@ from dtos.auth import (
     EsqueciSenhaResponse,
     RedefinirSenhaRequest,
 )
-from services import auth_service, email_service, redefinicao_senha_service
+from services import (
+    auth_service,
+    email_service,
+    limite_login,
+    redefinicao_senha_service,
+)
 from limiter import limiter, get_real_ip
+from middlewares import MENSAGEM_LIMITE_POR_MINUTO, build_error_response
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,8 +42,7 @@ def _montar_auth_response(usuario, access_token: str, refresh_token: str) -> Aut
 @limiter.limit("3/minute", key_func=get_real_ip)
 def register(request: Request, dados: RegisterRequest, db: Session = Depends(get_db)):
     try:
-        usuario = auth_service.registrar(db, dados)
-        access_token, refresh_token = auth_service.iniciar_sessao(db, usuario.id)
+        usuario, access_token, refresh_token = auth_service.cadastrar_e_entrar(db, dados)
         return _montar_auth_response(usuario, access_token, refresh_token)
     except auth_service.EmailJaCadastrado:
         raise HTTPException(status_code=409, detail=auth_service.ERRO_EMAIL_JA_CADASTRADO)
@@ -45,14 +50,27 @@ def register(request: Request, dados: RegisterRequest, db: Session = Depends(get
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _resposta_limite_login(request: Request, retry_after: int):
+    resposta = build_error_response(request, 429, MENSAGEM_LIMITE_POR_MINUTO)
+    resposta.headers["Retry-After"] = str(retry_after)
+    return resposta
+
+
 @router.post("/login", response_model=AuthResponse)
 @limiter.limit("5/minute", key_func=get_real_ip)
 def login(request: Request, dados: LoginRequest, db: Session = Depends(get_db)):
+    espera = limite_login.espera_bloqueio(dados.email)
+    if espera is not None:
+        return _resposta_limite_login(request, espera)
+
     try:
         usuario, access_token, refresh_token = auth_service.login(db, dados)
-        return _montar_auth_response(usuario, access_token, refresh_token)
     except ValueError as e:
+        limite_login.registrar_erro(dados.email)
         raise HTTPException(status_code=401, detail=str(e))
+
+    limite_login.zerar(dados.email)
+    return _montar_auth_response(usuario, access_token, refresh_token)
 
 
 @router.post("/refresh", response_model=AuthResponse)
@@ -128,4 +146,5 @@ def redefinir_senha(request: Request, dados: RedefinirSenhaRequest, db: Session 
         raise HTTPException(
             status_code=400, detail=redefinicao_senha_service.ERRO_CODIGO_INVALIDO
         )
+    limite_login.zerar(dados.email)
     return None

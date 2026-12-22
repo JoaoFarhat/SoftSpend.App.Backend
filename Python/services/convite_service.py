@@ -30,6 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
+from database import transacional
 from repositories import ciclo_repository, participante_repository
 from services import acesso_ciclo, assinatura_service, auth_service, ciclo_service
 
@@ -92,6 +93,7 @@ def _travar_viagem(db: Session, ciclo_id: int, user_id: str) -> models.Ciclo:
 # --------------------------------------------------------------- dono
 
 
+@transacional
 def gerar(
     db: Session, ciclo_id: int, user_id: str, agora: datetime | None = None
 ) -> tuple[str, datetime]:
@@ -124,6 +126,7 @@ def gerar(
     raise RuntimeError("Não foi possível sortear um código de convite livre")
 
 
+@transacional
 def cancelar(db: Session, ciclo_id: int, user_id: str, agora: datetime | None = None) -> None:
     """Cancela os códigos abertos. Só o dono; não exige assinatura (é proteção)."""
     agora = agora or _agora()
@@ -135,6 +138,7 @@ def cancelar(db: Session, ciclo_id: int, user_id: str, agora: datetime | None = 
 # -------------------------------------------------------------- aceite
 
 
+@transacional
 def aceitar(db: Session, codigo: str, user_id: str, agora: datetime | None = None):
     """Entra na viagem do código e devolve a viagem (com `papel`).
 
@@ -211,6 +215,7 @@ def listar(db: Session, ciclo_id: int, user_id: str) -> list[dict]:
     return participante_repository.listar_por_ciclos(db, [ciclo])[ciclo.id]
 
 
+@transacional
 def remover(db: Session, ciclo_id: int, alvo: str, user_id: str) -> None:
     """Dono remove qualquer convidado; convidado só a si mesmo (sair).
 

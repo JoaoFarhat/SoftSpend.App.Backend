@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
 import models
+from database import transacional
 from dtos.dia import DiaRequest
 from repositories import dia_repository, ciclo_repository, gasto_repository
 from services import acesso_ciclo
@@ -38,6 +39,7 @@ def listar_dias_por_ciclo(db: Session, ciclo_id: int, user_id: str, skip: int, l
     return dia_repository.listar_dias_por_ciclo(db, ciclo_id, skip, limit)
 
 
+@transacional
 def criar_dia(db: Session, ciclo_id: int, dia: DiaRequest, user_id: str):
     # Trava a linha do ciclo: o saldo do dia novo nasce da `diaria` lida aqui,
     # e uma edição concorrente só ajusta os dias com UPDATE relativo — sem a
@@ -83,6 +85,7 @@ def criar_dia(db: Session, ciclo_id: int, dia: DiaRequest, user_id: str):
         return existente
 
 
+@transacional
 def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id: str):
     # Mesma trava do `criar_dia`: a `diaria` lida aqui é o saldo dos dias
     # novos e precisa estar serializada com a edição do ciclo.
@@ -179,6 +182,7 @@ def travar_dia_do_usuario(
     return dia
 
 
+@transacional
 def remover_dia(db: Session, dia_id: int, user_id: str):
     # Trava o ciclo e o dia: dois DELETE ao mesmo tempo (o app repete quando
     # perde a resposta) descontariam o total da viagem duas vezes; com a trava

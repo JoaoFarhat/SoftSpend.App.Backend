@@ -52,27 +52,44 @@ migration, então um banco novo pode não ter `alembic_version`. Nesse caso
 
 Cadeia de migrations:
 
-1. `663d2dcc98c8` — baseline (users, ciclos, dias, gastos_dia).
-2. `a1f4c9b2d7e3` — adiciona `comprovante_key` em `gastos_dia`.
+1. `663d2dcc98c8` — baseline do schema criado por `create_all`: completa
+   `users` com `username`, `email`, `senha_hash` e os índices únicos. Num
+   banco existente sem `alembic_version`, sem o `stamp` explicado acima o
+   `upgrade head` falha com `Duplicate column name 'username'` (ou outra
+   coluna de `users`) porque a baseline tenta recriar o que já existe.
+2. `a1f4c9b2d7e3` — adiciona `gastos_dia.comprovante_key`. Sem ela,
+   listar gastos ou anexar nota falha com
+   `Unknown column 'gastos_dia.comprovante_key'`.
 3. `3e17707010d8` — adiciona `client_id` em `ciclos`, `dias` e `gastos_dia`
-   com índices e unique constraints. **Sem essa migration, qualquer rota que
-   toque `client_id` falha com** `Unknown column 'ciclos.client_id' in 'field
+   com índices e unique constraints. Sem ela, qualquer rota que toque
+   `client_id` falha com `Unknown column 'ciclos.client_id' in 'field
    list'` (erro 1054 do MySQL).
 4. `b2c4d6e8f0a1` — muda `users.id` de Integer auto-increment para String(36)
    UUID. Gera UUIDs para usuários existentes e atualiza `ciclos.id_usuario`.
+   Sem ela, o cadastro grava o UUID string num `users.id` inteiro e o MySQL
+   responde `Incorrect integer value ... for column 'id'` (erro 1366).
    **Sem downgrade** — UUIDs não podem ser revertidos para inteiros sequenciais.
 5. `335cdb5f77dd` — converte valores monetários para `DECIMAL(10, 2)`.
-6. `97ea189fc3da` — adiciona `refresh_tokens`.
+   Sem ela não há erro SQL imediato: as colunas ficam `FLOAT` e saldos,
+   totais e relatórios voltam a ter erro de arredondamento binário.
+6. `97ea189fc3da` — adiciona `refresh_tokens`. Sem ela, o login falha ao
+   gravar a sessão com `Table 'softspend.refresh_tokens' doesn't exist`.
 7. `c4d8f2a6b9e0` — adiciona as tabelas Open Finance: conexões Pluggy,
-   cartões de crédito, faturas e transações.
+   cartões de crédito, faturas e transações. Sem ela, as rotas do Open
+   Finance falham com `Table 'softspend.open_finance_connections' doesn't
+   exist` (ou de uma das tabelas filhas) quando `OPEN_FINANCE_ENABLED=true`.
 8. `d6f1a9c3b8e4` — adiciona `expense_transaction_matches`, o vínculo entre
-   gastos do SoftSpend e transações da fatura.
+   gastos do SoftSpend e transações da fatura. Sem ela, a conciliação e
+   `GET /api/open-finance/matches` falham com
+   `Table 'softspend.expense_transaction_matches' doesn't exist`.
 9. `e8a2b5c7d9f1` — adiciona `refresh_tokens.session_id` (indexada, NOT NULL).
    Linhas antigas recebem o próprio `id`. Sem ela, login e qualquer rota
    autenticada falham com `Unknown column 'refresh_tokens.session_id'`.
 10. `f2c4e6a8b0d2` — fatura importada por arquivo (§2.6): `credit_card_accounts`
     ganha `origem` (`PLUGGY`/`FATURA`, default `PLUGGY`) e `conexao_id` passa a
-    aceitar NULL (cartão importado não tem conexão Pluggy). O downgrade apaga
+    aceitar NULL (cartão importado não tem conexão Pluggy). Sem ela, gravar
+    uma fatura importada falha com
+    `Unknown column 'credit_card_accounts.origem'`. O downgrade apaga
     as linhas `FATURA` com as filhas e devolve `conexao_id` a NOT NULL.
 11. `a7c3e9f1b5d2` — assinatura AS1: tabelas `assinaturas` (uma por usuário,
     FK para `users` com `ON DELETE CASCADE`) e `apple_notificacoes`
@@ -105,9 +122,10 @@ Cadeia de migrations:
     'assinaturas.loja'`. O downgrade apaga só os dados do Google.
 16. `e6a8c1d4b7f0` — teto diário de IA persistente: tabela `uso_ia` com uma
     linha por (`usuario_id`, `tipo`, `dia` UTC), chave primária composta e
-    FK para `users` com `ON DELETE CASCADE`. Sem ela, `POST /gastos/extrair`
-    e `POST /api/faturas/ler` com PDF falham no primeiro uso da IA. O
-    downgrade derruba a tabela.
+    FK para `users` com `ON DELETE CASCADE`. Sem ela, a reserva de cota de
+    `POST /gastos/extrair` e `POST /api/faturas/ler` com PDF falha antes da
+    chamada à IA com `Table 'softspend.uso_ia' doesn't exist`. O downgrade
+    derruba a tabela.
 17. `e5b7c9d1f3a4` — tabela `pluggy_eventos` (eventos do webhook do Pluggy
     gravados antes da resposta; `event_id` único, índice
     `(status, proxima_tentativa)`). Sem ela, `POST /api/webhooks/pluggy`
@@ -406,6 +424,17 @@ validação não gasta cota. Em `POST /api/faturas/ler` só o PDF conta (OFX e C
 não vão à IA). Estourado, a resposta é `429` com
 `{"error": "daily_ai_limit"}` e `request_id`.
 
+Leitura por IA num lugar só (`services/leitura_ia.py`, `docs/arquitetura.md`
+§1): `leitura_ia.ler(db, user_id, tipo, entrada)` confere a assinatura
+(`assinatura_service.exigir_acesso`; sem acesso, 403 sem reservar vaga),
+reserva a vaga (`limite_ia.contar`), chama o leitor do tipo dentro de
+`claude_client.acompanhar()` e, em **qualquer** exceção, devolve a vaga se o
+Claude não atendeu. "Atendeu" = `ler_json` recebeu resposta ou a API recusou
+o pedido (ex.: o 400 de arquivo, que segue gastando a vaga). Os controllers
+só validam o arquivo e traduzem para HTTP; a dependência `exigir_assinatura`
+continua nas rotas para o 403 vir antes da validação. Testes em
+`tests/test_unidade_de_trabalho.py` e `tests/test_limite_ia.py`.
+
 Armazenamento de notas fiscais (`services/storage_service.py`), compatível com
 AWS S3, Cloudflare R2, Supabase Storage e MinIO:
 
@@ -618,10 +647,12 @@ Assinatura AS2 (`docs/assinatura.md` §2): Apple no servidor.
   com `FREE_TRIAL`. O acesso segue em `calcular_acesso`.
 - `POST /api/assinatura/transacoes` (`{"jws"}`, autenticada, 20/min):
   `registrar_transacao` verifica, confere bundle, tipo e os dois produtos
-  (400), `appAccountToken` diferente do usuário ou compra de outro usuário
-  (409), consulta a Apple **antes** de gravar qualquer coisa (fora do ar:
-  503 sem gravar) e devolve o corpo do GET. Sem `appAccountToken`: liga só
-  se a compra estiver livre.
+  (400), `appAccountToken` de outra conta que existe ou compra de outro
+  usuário (409), consulta a Apple **antes** de gravar qualquer coisa (fora
+  do ar: 503 sem gravar) e devolve o corpo do GET. Sem `appAccountToken`, ou
+  com o token de uma conta apagada (nenhuma linha com ele): liga só se a
+  compra estiver livre (`docs/assinatura.md` §2.3.1; o log nunca leva o
+  token).
 - `POST /api/webhooks/apple` (`{"signedPayload"}`, sempre registrada, sem
   login): `processar_notificacao`. Inválido 400 sem gravar; UUID repetido
   200; desconhecida 200 e registrada; `TEST` e os tipos de `SO_REGISTRA` só
@@ -654,8 +685,10 @@ assinatura é da conta e vale nas duas lojas, na **mesma linha** de
   públicas do OIDC valem 1 h em memória; a cópia vencida é reserva por no
   máximo 24 h numa queda do Google.
 - `POST /api/assinatura/google` (`purchase_token`, `produto`; 20/min): 400
-  produto/compra inválidos, 403 `obfuscatedExternalAccountId` de outra conta,
-  409 token de outra conta, 503 sem configuração ou Google fora.
+  produto/compra inválidos, 403 `obfuscatedExternalAccountId` ausente ou de
+  outra conta que existe (o de uma conta apagada é aceito com a compra
+  livre, §2.3.1), 409 token de outra conta, 503 sem configuração ou Google
+  fora.
 - Uma loja por vez: com acesso pela Apple, a rota do Google recusa token novo
   (409 "Sua assinatura é do iPhone: gerencie por lá."); com o Google ativo,
   `/transacoes` recusa compra nova da Apple (409 "…do Android…"). Webhooks
@@ -748,6 +781,18 @@ Cadastro com e-mail que já tem conta: `POST /auth/register` responde `409
 email_in_use` (`auth_service.EmailJaCadastrado`); `username` repetido segue
 `400`.
 
+Limite de senha por conta no login (`services/limite_login.py`): além do
+5/min por IP, 10 erros de senha em 15 minutos para o mesmo e-mail — de
+qualquer IP, exista conta ou não — fazem a tentativa seguinte responder 429
+antes de conferir a senha, no corpo dos outros limites e com `Retry-After`.
+A tentativa bloqueada não conta nem renova a janela; login certo e
+`POST /auth/senha/redefinir` com sucesso zeram. O contador fica em memória
+porque a API roda num único processo (restart/deploy zera; mais de um
+processo exigiria armazenamento comum), com `threading.Lock`, chave SHA-256
+do e-mail validado e posto inteiro em minúsculas — nunca o e-mail — e no
+máximo 50 mil chaves, descartando as mais velhas. Testes em
+`tests/test_limite_login.py`.
+
 no app: ver `JoaoFarhat/SoftSpend`.
 
 Esqueci minha senha (`services/redefinicao_senha_service.py`, código de 6
@@ -825,6 +870,33 @@ cd ~/SoftSpend/deploy/ec2 && ./setup.sh
 O `certbot` e executado automaticamente quando `DOMAIN` e `CERTBOT_EMAIL` estao
 exportados. Sem eles, o setup instala o nginx mas emite um aviso para voce
 rodar o certbot manualmente.
+
+## Transação: a unidade de trabalho é do caso de uso
+
+`docs/arquitetura.md` §2. Quem confirma é o serviço que a rota chama, não a
+requisição:
+
+- `database.unidade_de_trabalho(db)` (ou `@transacional` no serviço):
+  commit ao sair, rollback em qualquer exceção. Reentrante — serviço dentro
+  de serviço entra na mesma unidade e só a de fora confirma; uma rota que
+  passa por dois serviços grava os dois ou nenhum. Caso de uso composto
+  ganha função própria (`auth_service.cadastrar_e_entrar`,
+  `fatura_service.importar`/`conciliar_importada`/`apagar_importada_do_usuario`,
+  `open_finance_reconciliation_service.confirmar_match_do_usuario`/
+  `remover_match_do_usuario`).
+- Nenhum serviço chama `db.commit()` no meio. Erro que precisa gravar algo
+  (reuso de refresh token revoga as sessões) confirma a unidade e lança
+  depois, fora dela. O que precisa sobreviver ao erro do próprio caso de uso
+  (tentativa do "Esqueci minha senha", limpeza do código vencido) grava em
+  `database.sessao_separada(db)` — que nunca pode esperar trava da principal.
+- `get_db` abre a sessão com `expire_on_commit=False` (a resposta é montada
+  depois do commit, sem reler cada objeto) e não confirma nada. Escrita
+  deixada fora de unidade de trabalho é defeito: em produção ele loga
+  "Escrita fora de unidade de trabalho" e ainda grava; nos testes
+  (`EXIGIR_UNIDADE_DE_TRABALHO`, ligado no `conftest`) responde 500.
+- Para preencher relação só para a resposta, `set_committed_value` (ex.:
+  `open_finance_repository.fatura_com_transacoes`), nunca atribuição.
+- Jobs e o background do Pluggy seguem com sessão e commit próprios.
 
 ## Deduplicação e `client_id`
 

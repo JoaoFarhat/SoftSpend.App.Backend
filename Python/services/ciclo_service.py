@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 import models
+from database import transacional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from dtos.ciclo import CicloResponse, CicloRequest
@@ -28,6 +29,7 @@ def montar_ciclo(ciclo: CicloRequest) -> models.Ciclo:
     )
 
 
+@transacional
 def criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
     return _anotado(db, _criar_ciclo(db, ciclo, user_id), user_id)
 
@@ -41,8 +43,8 @@ def _criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
             return existente
 
     # Só ciclo novo exige assinatura: 403 aqui significa "não está no servidor".
-    if not assinatura_service.tem_acesso(db, user_id):
-        raise assinatura_service.AssinaturaNecessaria()
+    # Por isso o portão fica aqui e não numa dependência da rota.
+    assinatura_service.exigir_acesso(db, user_id)
 
     novo_ciclo = montar_ciclo(ciclo)
     novo_ciclo.id_usuario = user_id
@@ -123,6 +125,7 @@ def ler_ciclo(db: Session, ciclo_id: int, user_id: str):
     return _anotado(db, ciclo, user_id)
 
 
+@transacional
 def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloRequest):
     # Verba e diária são da viagem: convidado 403 antes de travar a linha.
     acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
@@ -134,6 +137,7 @@ def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloR
     return _anotado(db, ciclo_repository.update_ciclo(db, ciclo, ciclo_request), user_id)
 
 
+@transacional
 def delete_ciclo(db: Session, ciclo_id: int, user_id: str):
     # Trava o ciclo antes da cascata do ORM (que apaga gastos e depois dias):
     # mesma ordem do resto do servidor (ciclo → dia(s) → gasto), então não
