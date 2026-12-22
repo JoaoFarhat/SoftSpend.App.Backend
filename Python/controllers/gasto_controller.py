@@ -7,7 +7,8 @@ import filetype
 from database import get_db
 from dependencies import exigir_assinatura, get_current_user_id
 from dtos.gasto import GastoDetalheResponse, GastoResponse, GastoRequest, GastoExtraidoResponse
-from services import gasto_service, limite_ia, ocr_service, storage_service
+from services import gasto_service, leitura_ia, ocr_service, storage_service
+from services.assinatura_service import AssinaturaNecessaria
 from limiter import limiter
 
 logger = logging.getLogger(__name__)
@@ -128,36 +129,24 @@ async def extrair_gasto_de_imagem(
 ):
     conteudo, mime = await _ler_arquivo(imagem, permitir_pdf=True)
 
-    dia_contado = None
     try:
         # O OCR so aceita imagem, entao um recibo em PDF entra pela primeira
-        # pagina rasterizada.
+        # pagina rasterizada (antes da vaga do dia: arquivo recusado nao gasta).
         if mime == MIME_TYPE_PDF:
             conteudo = await run_in_threadpool(
                 storage_service.pdf_primeira_pagina_para_jpeg, conteudo
             )
 
-        # Teto diário por usuário: depois da validação e da rasterização
-        # (arquivo recusado não gasta cota), antes da chamada ao Claude.
-        dia_contado = await run_in_threadpool(
-            limite_ia.contar, db, user_id, limite_ia.COMPROVANTE
+        # Assinatura, vaga do dia e devolucao dela ficam no `leitura_ia`;
+        # aqui so a traducao para HTTP.
+        return await run_in_threadpool(
+            leitura_ia.ler, db, user_id, leitura_ia.COMPROVANTE, conteudo
         )
-        dados = await run_in_threadpool(ocr_service.extrair_gasto_da_imagem, conteudo)
-        return dados
-    except HTTPException:
+    except (HTTPException, AssinaturaNecessaria):
         raise
     except ocr_service.SemRespostaClaude as e:
-        # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
-        # 429, Claude fora do ar, rede ou imagem que não abriu): 422 e a vaga
-        # volta no mesmo dia
-        # do `contar` (a virada UTC pode ter passado durante a chamada).
-        await run_in_threadpool(
-            limite_ia.devolver,
-            db,
-            user_id,
-            limite_ia.COMPROVANTE,
-            hoje=dia_contado,
-        )
+        # A leitura nao aconteceu (sem chave, sem credito, fora do ar, rede
+        # ou imagem que nao abriu): 422, e a vaga ja voltou no `leitura_ia`.
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

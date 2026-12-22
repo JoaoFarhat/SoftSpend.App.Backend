@@ -16,8 +16,10 @@ a transação em andamento; por isso, as rotas só podem chamar
 as duas são leituras até esse ponto.
 
 `devolver` desfaz uma contagem quando a leitura não aconteceu (sem chave,
-sem crédito, chave inválida, 429, fora do ar, rede): a vaga do dia só fica
-gasta quando a IA respondeu.
+sem crédito, chave inválida, 429, fora do ar, rede, ou qualquer erro antes
+de o Claude atender): a vaga do dia só fica gasta quando a IA respondeu.
+Quem chama `contar` e `devolver` é só o `services/leitura_ia.py`; as rotas
+não mexem na cota.
 """
 
 import os

@@ -13,7 +13,6 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import set_committed_value
 
 from controllers.paginacao import responder_pagina, validar_antes_de
 from database import get_db
@@ -28,13 +27,12 @@ from limiter import limiter
 from repositories import ciclo_repository, open_finance_repository
 from services import (
     fatura_arquivo_service,
-    fatura_ia_service,
     fatura_service,
-    limite_ia,
+    leitura_ia,
     open_finance_reconciliation_service,
 )
+from services.assinatura_service import AssinaturaNecessaria
 from services.fatura_arquivo_service import ErroFatura
-from services.fatura_ia_service import ErroFaturaSemResposta
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["faturas"])
@@ -61,7 +59,6 @@ async def ler_fatura(
     `ciclo_id`, as compras dentro das datas da viagem ganham
     `dentro_da_viagem`/`dia_id` e a prévia do vínculo (`match`).
     """
-    dia_contado = None
     try:
         if ciclo_id is not None:
             # A viagem é conferida antes de ler o arquivo e chamar a IA:
@@ -83,11 +80,11 @@ async def ler_fatura(
             pdf_aberto = await run_in_threadpool(
                 fatura_arquivo_service.desproteger_pdf, conteudo, senha
             )
-            # Só o PDF vai à IA (OFX e CSV não contam no teto diário).
-            dia_contado = await run_in_threadpool(
-                limite_ia.contar, db, user_id, limite_ia.FATURA
+            # Só o PDF vai à IA (OFX e CSV não contam no teto diário). A
+            # vaga do dia e a devolução dela ficam no `leitura_ia`.
+            bruta = await run_in_threadpool(
+                leitura_ia.ler, db, user_id, leitura_ia.FATURA, pdf_aberto
             )
-            bruta = await run_in_threadpool(fatura_ia_service.ler_fatura_pdf, pdf_aberto)
         elif tipo == "ofx":
             bruta = await run_in_threadpool(fatura_arquivo_service.ler_ofx, conteudo)
         else:
@@ -99,21 +96,11 @@ async def ler_fatura(
                 fatura_service.marcar_previa, db, user_id, ciclo_id, lida
             )
         return lida
-    except ErroFaturaSemResposta as exc:
-        # A leitura não aconteceu (sem chave, sem crédito, chave inválida,
-        # 429, Claude fora do ar ou rede): 503 e a vaga volta no mesmo dia
-        # do `contar` (a virada UTC pode ter passado durante a chamada).
-        await run_in_threadpool(
-            limite_ia.devolver,
-            db,
-            user_id,
-            limite_ia.FATURA,
-            hoje=dia_contado,
-        )
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     except ErroFatura as exc:
+        # Inclui `ErroFaturaSemResposta` (503): a vaga já voltou no
+        # `leitura_ia`.
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-    except HTTPException:
+    except (HTTPException, AssinaturaNecessaria):
         raise
     except Exception:
         logger.exception("Falha ao ler fatura")
@@ -134,15 +121,9 @@ def gravar_fatura(
     da conferência; o `transaction_id` determinístico impede duplicatas.
     """
     try:
-        fatura = fatura_service.gravar_fatura(db, user_id, lida)
+        return fatura_service.importar(db, user_id, lida)
     except ErroFatura as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-    open_finance_reconciliation_service.conciliar_usuario(db, user_id)
-    transacoes = open_finance_repository.listar_transacoes_fatura(
-        db, user_id, fatura.id
-    )
-    set_committed_value(fatura, "transacoes", transacoes)
-    return fatura
 
 
 @router.post(
@@ -158,14 +139,9 @@ def conciliar_fatura(
 ):
     """Roda a conciliação de novo (o app chama depois de sincronizar os
     gastos criados na conferência)."""
-    fatura = fatura_service.buscar_importada(db, user_id, fatura_id)
+    fatura = fatura_service.conciliar_importada(db, user_id, fatura_id)
     if fatura is None:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    open_finance_reconciliation_service.conciliar_usuario(db, user_id)
-    transacoes = open_finance_repository.listar_transacoes_fatura(
-        db, user_id, fatura.id
-    )
-    set_committed_value(fatura, "transacoes", transacoes)
     return fatura
 
 
@@ -203,11 +179,7 @@ def detalhar_fatura_importada(
     fatura = fatura_service.buscar_importada(db, user_id, fatura_id)
     if fatura is None:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    transacoes = open_finance_repository.listar_transacoes_fatura(
-        db, user_id, fatura.id
-    )
-    set_committed_value(fatura, "transacoes", transacoes)
-    return fatura
+    return open_finance_repository.fatura_com_transacoes(db, user_id, fatura)
 
 
 @router.delete("/api/faturas/{fatura_id}", response_model=CreditCardBillResponse)
@@ -219,11 +191,9 @@ def apagar_fatura_importada(
     user_id: str = Depends(get_current_user_id),
 ):
     """Apaga a fatura importada, suas compras e vínculos; os gastos ficam."""
-    fatura = fatura_service.buscar_importada(db, user_id, fatura_id)
-    if fatura is None:
+    resposta = fatura_service.apagar_importada_do_usuario(db, user_id, fatura_id)
+    if resposta is None:
         raise HTTPException(status_code=404, detail="Fatura não encontrada")
-    resposta = CreditCardBillResponse.model_validate(fatura)
-    fatura_service.apagar_importada(db, fatura)
     return resposta
 
 
@@ -238,10 +208,12 @@ def confirmar_match(
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    match = open_finance_repository.buscar_match(db, user_id, match_id)
+    match = open_finance_reconciliation_service.confirmar_match_do_usuario(
+        db, user_id, match_id
+    )
     if not match:
         raise HTTPException(status_code=404, detail="Match não encontrado")
-    return open_finance_repository.confirmar_match(db, match)
+    return match
 
 
 @router.delete(
@@ -255,9 +227,9 @@ def remover_match(
     db: Session = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    match = open_finance_repository.buscar_match(db, user_id, match_id)
-    if not match:
+    resposta = open_finance_reconciliation_service.remover_match_do_usuario(
+        db, user_id, match_id
+    )
+    if resposta is None:
         raise HTTPException(status_code=404, detail="Match não encontrado")
-    response = ExpenseTransactionMatchResponse.model_validate(match)
-    open_finance_repository.remover_match(db, match)
-    return response
+    return resposta

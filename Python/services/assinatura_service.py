@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
+from database import transacional, unidade_de_trabalho
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,18 @@ def tem_acesso(db: Session, user_id: str, agora: datetime | None = None) -> bool
     return acesso
 
 
+def exigir_acesso(db: Session, user_id: str) -> None:
+    """Único portão da assinatura: `AssinaturaNecessaria` (403) sem acesso.
+
+    Usado pela dependência `exigir_assinatura` das rotas, pelo
+    `ciclo_service.criar_ciclo` (depois da busca por `client_id`) e pela
+    `leitura_ia.ler` (antes de reservar a vaga do dia).
+    """
+    if not tem_acesso(db, user_id):
+        raise AssinaturaNecessaria()
+
+
+@transacional
 def estado(db: Session, user_id: str, agora: datetime | None = None) -> dict:
     """Corpo do `GET /api/assinatura` (cria a linha na primeira vez)."""
     assinatura = obter_ou_criar(db, user_id)
@@ -421,11 +434,23 @@ def registrar_transacao(
 
     Lança `ComprovanteInvalido` (400), `AssinaturaDeOutraConta` (409),
     `AppleIndisponivel`/`AppleNaoConfigurada` (503). Nada é gravado antes
-    da resposta da Apple.
+    da resposta da Apple; qualquer erro desfaz a unidade de trabalho.
     """
+    agora = agora or agora_utc()
+    try:
+        with unidade_de_trabalho(db):
+            _registrar_transacao(db, user_id, jws, agora)
+    except IntegrityError:
+        # Outra conta ligou a mesma compra no mesmo instante.
+        raise AssinaturaDeOutraConta() from None
+    return estado(db, user_id, agora)
+
+
+def _registrar_transacao(
+    db: Session, user_id: str, jws: str, agora: datetime
+) -> None:
     from services import apple_service
 
-    agora = agora or agora_utc()
     transacao, ambiente = apple_service.verificar_transacao(jws)
 
     bundle = os.getenv("APPLE_BUNDLE_ID", BUNDLE_PADRAO).strip() or BUNDLE_PADRAO
@@ -472,13 +497,8 @@ def registrar_transacao(
         )
     else:
         reconciliar(db, assinatura, transacao, None, agora, ambiente=ambiente)
-    try:
-        db.commit()
-    except IntegrityError:
-        # Outra conta ligou a mesma compra no mesmo instante.
-        db.rollback()
-        raise AssinaturaDeOutraConta() from None
-    return estado(db, user_id, agora)
+    # O único de `original_transaction_id` aparece aqui (ou no commit).
+    db.flush()
 
 
 def processar_notificacao(
@@ -497,6 +517,26 @@ def processar_notificacao(
     notificacao, ambiente = apple_service.verificar_notificacao(signed_payload)
     if not notificacao.uuid or not notificacao.tipo:
         raise apple_service.ComprovanteInvalido("notificação sem uuid ou tipo")
+
+    try:
+        with unidade_de_trabalho(db):
+            return _aplicar_notificacao(db, notificacao, ambiente, agora)
+    except IntegrityError:
+        if _por_uuid_notificacao(db, notificacao.uuid) is not None:
+            # A mesma notificação chegou duas vezes ao mesmo tempo.
+            return "repetida"
+        # Conflito em outra linha (ex.: o único de
+        # `assinaturas.original_transaction_id` numa corrida com /transacoes)
+        # não é reenvio: relança para a rota responder 500 e a Apple repetir,
+        # senão a renovação, o reembolso ou o cancelamento deste aviso some.
+        logger.error(
+            "Webhook da Apple recusado pelo banco (%s)", notificacao.tipo
+        )
+        raise
+
+
+def _aplicar_notificacao(db: Session, notificacao, ambiente, agora: datetime) -> str:
+    from services import apple_service
 
     if _por_uuid_notificacao(db, notificacao.uuid) is not None:
         return "repetida"
@@ -546,22 +586,8 @@ def processar_notificacao(
             else:
                 resultado = "sem_estado_na_apple"
 
+    # O UUID entra no mesmo commit do resultado (o da unidade de trabalho).
     db.add(registro)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if _por_uuid_notificacao(db, notificacao.uuid) is not None:
-            # A mesma notificação chegou duas vezes ao mesmo tempo.
-            return "repetida"
-        # Conflito em outra linha (ex.: o único de
-        # `assinaturas.original_transaction_id` numa corrida com /transacoes)
-        # não é reenvio: relança para a rota responder 500 e a Apple repetir,
-        # senão a renovação, o reembolso ou o cancelamento deste aviso some.
-        logger.error(
-            "Webhook da Apple recusado pelo banco (%s)", notificacao.tipo
-        )
-        raise
     return resultado
 
 
@@ -691,11 +717,28 @@ def registrar_google(
 
     Lança `GoogleNaoConfigurado`/`GoogleIndisponivel` (503), `CompraInvalida`
     (400), `CompraDeOutraConta` (403), `AssinaturaDeOutraConta` e
-    `AssinaturaEmOutraLoja` (409). Nada é gravado antes da resposta do Google.
+    `AssinaturaEmOutraLoja` (409). Nada é gravado antes da resposta do Google;
+    o `acknowledge` só sai depois do commit da unidade de trabalho.
     """
+    agora = agora or agora_utc()
+    try:
+        with unidade_de_trabalho(db):
+            assinatura, cliente, compra = _registrar_google(
+                db, user_id, purchase_token, produto, agora
+            )
+    except IntegrityError:
+        # Outra conta ligou o mesmo token no mesmo instante.
+        raise AssinaturaDeOutraConta() from None
+    if assinatura.google_purchase_token == purchase_token:
+        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
+    return estado(db, user_id, agora)
+
+
+def _registrar_google(
+    db: Session, user_id: str, purchase_token: str, produto: str, agora: datetime
+):
     from services import google_play_service as gp
 
-    agora = agora or agora_utc()
     gp.exigir_configuracao()
     if produto not in gp.PRODUTOS:
         raise gp.CompraInvalida("produto")
@@ -735,15 +778,9 @@ def registrar_google(
             "Compra %s sem acesso não substitui a compra ativa do Google",
             gp.token_curto(purchase_token),
         )
-    try:
-        db.commit()
-    except IntegrityError:
-        # Outra conta ligou o mesmo token no mesmo instante.
-        db.rollback()
-        raise AssinaturaDeOutraConta() from None
-    if assinatura.google_purchase_token == purchase_token:
-        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
-    return estado(db, user_id, agora)
+    # O único de `google_purchase_token` aparece aqui (ou no commit).
+    db.flush()
+    return assinatura, cliente, compra
 
 
 def _por_message_id(db: Session, message_id: str):
@@ -787,8 +824,33 @@ def processar_notificacao_google(
     message_id = str(mensagem.get("messageId") or mensagem.get("message_id") or "")[:100]
     if not message_id:
         raise gp.CompraInvalida("sem messageId")
+
+    tipo = "INVALIDA"
+    try:
+        with unidade_de_trabalho(db):
+            texto, tipo, assinatura, compra, cliente = _aplicar_notificacao_google(
+                db, mensagem, message_id, agora
+            )
+    except IntegrityError:
+        if _por_message_id(db, message_id) is not None:
+            return "repetida"
+        logger.error("Webhook do Google recusado pelo banco (%s)", tipo)
+        raise
+    # O `acknowledge` só depois do commit: falha nele não desfaz a gravação.
+    if assinatura is not None and compra is not None:
+        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
+    return texto
+
+
+def _aplicar_notificacao_google(
+    db: Session, mensagem: dict, message_id: str, agora: datetime
+):
+    """Registra o aviso e reconcilia; devolve (texto, tipo, assinatura,
+    compra, cliente) para o passo depois do commit."""
+    from services import google_play_service as gp
+
     if _por_message_id(db, message_id) is not None:
-        return "repetida"
+        return "repetida", None, None, None, None
 
     dados = _dados_da_mensagem(mensagem)
     tipo = "INVALIDA"
@@ -847,15 +909,6 @@ def processar_notificacao_google(
                     resultado = "compra_antiga_ignorada"
                     assinatura = None
 
+    # O `messageId` entra no mesmo commit do resultado (o da unidade de trabalho).
     db.add(registro)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if _por_message_id(db, message_id) is not None:
-            return "repetida"
-        logger.error("Webhook do Google recusado pelo banco (%s)", tipo)
-        raise
-    if assinatura is not None and compra is not None:
-        _confirmar_se_pendente(cliente, compra, assinatura.google_status)
-    return f"{tipo}: {resultado}"
+    return f"{tipo}: {resultado}", tipo, assinatura, compra, cliente

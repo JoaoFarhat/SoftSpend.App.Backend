@@ -42,8 +42,7 @@ def _montar_auth_response(usuario, access_token: str, refresh_token: str) -> Aut
 @limiter.limit("3/minute", key_func=get_real_ip)
 def register(request: Request, dados: RegisterRequest, db: Session = Depends(get_db)):
     try:
-        usuario = auth_service.registrar(db, dados)
-        access_token, refresh_token = auth_service.iniciar_sessao(db, usuario.id)
+        usuario, access_token, refresh_token = auth_service.cadastrar_e_entrar(db, dados)
         return _montar_auth_response(usuario, access_token, refresh_token)
     except auth_service.EmailJaCadastrado:
         raise HTTPException(status_code=409, detail=auth_service.ERRO_EMAIL_JA_CADASTRADO)
