@@ -13,7 +13,8 @@ estoura tetos pensados para uso interativo.
 Seguem contados por IP (`key_func=get_real_ip` no decorator), por serem a
 porta de entrada sem login: `/auth/register`, `/auth/login`,
 `/auth/refresh`, `/auth/logout`, `/health`, `/api/webhooks/apple` e
-`/api/webhooks/google`.
+`/api/webhooks/google`. O login tem ainda o limite por conta de
+`services/limite_login.py`.
 """
 
 import ipaddress

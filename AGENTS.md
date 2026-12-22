@@ -697,6 +697,18 @@ Cadastro com e-mail que já tem conta: `POST /auth/register` responde `409
 email_in_use` (`auth_service.EmailJaCadastrado`); `username` repetido segue
 `400`.
 
+Limite de senha por conta no login (`services/limite_login.py`): além do
+5/min por IP, 10 erros de senha em 15 minutos para o mesmo e-mail — de
+qualquer IP, exista conta ou não — fazem a tentativa seguinte responder 429
+antes de conferir a senha, no corpo dos outros limites e com `Retry-After`.
+A tentativa bloqueada não conta nem renova a janela; login certo e
+`POST /auth/senha/redefinir` com sucesso zeram. O contador fica em memória
+porque a API roda num único processo (restart/deploy zera; mais de um
+processo exigiria armazenamento comum), com `threading.Lock`, chave SHA-256
+do e-mail validado e posto inteiro em minúsculas — nunca o e-mail — e no
+máximo 50 mil chaves, descartando as mais velhas. Testes em
+`tests/test_limite_login.py`.
+
 no app: ver `JoaoFarhat/SoftSpend`.
 
 Esqueci minha senha (`services/redefinicao_senha_service.py`, código de 6
