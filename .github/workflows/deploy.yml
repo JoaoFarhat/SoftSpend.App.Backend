@@ -78,7 +78,7 @@ jobs:
       - name: Run migrations on MySQL
         env:
           MYSQL_TESTE_URL: mysql+pymysql://teste:senha_teste@127.0.0.1:3306/softspend_teste
-        run: python3 -m pytest -q tests/test_migrations_mysql.py
+        run: python3 -m pytest -q tests/test_migrations_mysql.py tests/test_travas_mysql.py
 
   deploy:
     needs: [test, migrations-mysql]

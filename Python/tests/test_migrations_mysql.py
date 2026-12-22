@@ -16,76 +16,22 @@ ramo MySQL. Por fim desce até `e8a2b5c7d9f1` e sobe de novo — cobre as
 migrations recentes nos dois sentidos.
 """
 
-import os
 from datetime import date
-from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from fastapi import HTTPException
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-_PASTA = Path(__file__).resolve().parents[1]
+# Fixture `mysql` e a proteção de banco com "teste" no nome ficam no módulo
+# comum, usado também por `test_travas_mysql.py`.
+from mysql_teste import PASTA as _PASTA
+from mysql_teste import _banco_e_de_teste, mysql  # noqa: F401 (fixture)
+
 _INI = _PASTA / "alembic" / "alembic.ini"
-_URL = os.getenv("MYSQL_TESTE_URL")
-
-
-def _banco_e_de_teste(url: str) -> bool:
-    """Só deixa rodar num banco com "teste" no nome.
-
-    O teste faz `create_all` e `downgrade`, que apagariam as tabelas de um
-    banco de verdade se alguém apontar a `MYSQL_TESTE_URL` para ele por
-    engano.
-    """
-    try:
-        banco = make_url(url).database
-    except Exception:
-        return False
-    return bool(banco) and "teste" in banco
-
-
-@pytest.fixture
-def mysql(monkeypatch):
-    """Banco MySQL vazio com o schema atual, já carimbado em `head`.
-
-    O `alembic/env.py` lê a URL de `database.py`: `DATABASE_URL` no ambiente
-    cobre o primeiro import, e o `setattr` cobre o módulo já importado por
-    outro teste do mesmo processo (o env.py a lê de novo a cada comando).
-    """
-    if not _URL:
-        pytest.skip("MYSQL_TESTE_URL não definida (só roda no CI)")
-    if not _banco_e_de_teste(_URL):
-        pytest.fail(
-            "MYSQL_TESTE_URL aponta para um banco sem 'teste' no nome "
-            f"({make_url(_URL).database!r}) — o teste apagaria as tabelas "
-            "dele (create_all + downgrade)"
-        )
-    monkeypatch.syspath_prepend(str(_PASTA))
-    monkeypatch.setenv("DATABASE_URL", _URL)
-    import database
-    # Sem importar os models o `Base.metadata` fica vazio (quando este teste
-    # roda sozinho) e o `create_all` não cria tabela nenhuma.
-    import models  # noqa: F401
-
-    monkeypatch.setattr(database, "DATABASE_URL", _URL)
-
-    engine = create_engine(_URL)
-    database.Base.metadata.create_all(engine)
-    # Na produção a tabela `dias` nasceu antes do índice composto, então a FK
-    # `ciclo_id` tem o índice próprio que o MySQL cria para ela. O `create_all`
-    # já nasce com o índice composto e o MySQL o usa para a FK — sem este
-    # índice o downgrade (que derruba o composto) falharia só aqui (1553).
-    # Como a fixture roda mais de uma vez no mesmo MySQL, cria só se faltar.
-    indices_dias = {i["name"] for i in inspect(engine).get_indexes("dias")}
-    if "ciclo_id" not in indices_dias:
-        with engine.begin() as conexao:
-            conexao.execute(text("CREATE INDEX ciclo_id ON dias (ciclo_id)"))
-    yield engine
-    engine.dispose()
 
 
 def _config() -> Config:
@@ -277,6 +223,32 @@ def test_migrations_num_mysql_de_verdade(mysql):
         "tipo",
         "dia",
     ]
+
+    # e5b9d3a7c1f4: `cotacoes_dia` com o único (data, moeda); desce e sobe.
+    assert "cotacoes_dia" in inspect(mysql).get_table_names()
+    with mysql.begin() as conexao:
+        conexao.execute(
+            text(
+                "INSERT INTO cotacoes_dia (data, moeda, venda, criado_em) "
+                "VALUES ('2026-12-17', 'PYG', 0.00091830, '2026-12-17 13:00:00'), "
+                "('2026-12-25', '---', NULL, '2026-12-28 10:00:00')"
+            )
+        )
+    with mysql.connect() as conexao:
+        assert str(
+            conexao.execute(
+                text("SELECT venda FROM cotacoes_dia WHERE moeda = 'PYG'")
+            ).scalar()
+        ) == "0.00091830"
+    unicos = {
+        u["name"]: u["column_names"]
+        for u in inspect(mysql).get_unique_constraints("cotacoes_dia")
+    }
+    assert unicos["uix_cotacao_dia_data_moeda"] == ["data", "moeda"]
+    command.downgrade(config, "a3c5e7b9d1f4")
+    assert "cotacoes_dia" not in inspect(mysql).get_table_names()
+    command.upgrade(config, "head")
+    assert "cotacoes_dia" in inspect(mysql).get_table_names()
 
     # Desce a assinatura do Google e o uso de IA de uma vez: a linha da
     # Apple sobrevive quando as duas migrations sobem de novo.

@@ -51,6 +51,11 @@ def test_job_migrations_mysql_sobe_mysql_8_e_roda_as_migrations():
         r"MYSQL_TESTE_URL:\s*mysql\+pymysql://", job
     )
     assert "pytest -q tests/test_migrations_mysql.py" in job
+    # As travas (FOR UPDATE) só existem no MySQL: o mesmo job roda os dois.
+    assert re.search(
+        r"pytest -q tests/test_migrations_mysql.py[^\n]* tests/test_travas_mysql.py",
+        job,
+    )
 
 
 def test_job_deploy_espera_test_e_migrations_mysql():
