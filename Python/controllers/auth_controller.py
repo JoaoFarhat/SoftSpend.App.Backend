@@ -25,7 +25,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 MENSAGEM_LIMITE_LOGIN = (
     "Muitas tentativas de senha para este e-mail. "
-    'Tente de novo em {minutos} minutos ou use "Esqueci minha senha".'
+    'Tente de novo em {minutos} {unidade} ou use "Esqueci minha senha".'
 )
 
 
@@ -57,7 +57,8 @@ def register(request: Request, dados: RegisterRequest, db: Session = Depends(get
 
 def _resposta_limite_login(request: Request, retry_after: int):
     minutos = max(1, (retry_after + 59) // 60)
-    mensagem = MENSAGEM_LIMITE_LOGIN.format(minutos=minutos)
+    unidade = "minuto" if minutos == 1 else "minutos"
+    mensagem = MENSAGEM_LIMITE_LOGIN.format(minutos=minutos, unidade=unidade)
     resposta = build_error_response(request, 429, mensagem)
     resposta.headers["Retry-After"] = str(retry_after)
     return resposta
