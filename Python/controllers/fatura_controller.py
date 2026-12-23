@@ -50,7 +50,7 @@ async def ler_fatura(
     arquivo: UploadFile = File(...),
     senha: str | None = Form(default=None),
     ciclo_id: int | None = Form(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ) -> FaturaLida:
     """Lê a fatura (PDF com senha opcional, OFX ou CSV) e devolve a prévia.
@@ -111,7 +111,7 @@ async def ler_fatura(
 def gravar_fatura(
     request: Request,
     lida: FaturaLida,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Grava a fatura e as compras confirmadas (idempotente) e concilia.
@@ -133,7 +133,7 @@ def gravar_fatura(
 def conciliar_fatura(
     request: Request,
     fatura_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Roda a conciliação de novo (o app chama depois de sincronizar os
@@ -152,7 +152,7 @@ def listar_faturas_importadas(
     antes_de: str | None = Query(None, min_length=1, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     pagina = fatura_service.listar_importadas(
@@ -172,7 +172,7 @@ def listar_faturas_importadas(
 def detalhar_fatura_importada(
     request: Request,
     fatura_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     fatura = fatura_service.buscar_importada(db, user_id, fatura_id)
@@ -186,7 +186,7 @@ def detalhar_fatura_importada(
 def apagar_fatura_importada(
     request: Request,
     fatura_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Apaga a fatura importada, suas compras e vínculos; os gastos ficam."""
@@ -204,7 +204,7 @@ def apagar_fatura_importada(
 def confirmar_match(
     request: Request,
     match_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     match = open_finance_reconciliation_service.confirmar_match_do_usuario(
@@ -223,7 +223,7 @@ def confirmar_match(
 def remover_match(
     request: Request,
     match_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     resposta = open_finance_reconciliation_service.remover_match_do_usuario(

@@ -322,6 +322,22 @@ def test_viagem_sem_nenhuma_nota_sai_so_com_os_relatorios(ambiente):
     assert ambiente.sobras() == []
 
 
+def test_zip_com_range_continua_200_com_o_arquivo_inteiro(ambiente):
+    ciclo_id = ambiente.viagem([(date(2026, 12, 8), [("Café", None)])])
+
+    resposta = ambiente.como(USER_A).get(
+        f"/ciclos/{ciclo_id}/export",
+        params={"formato": "zip"},
+        headers={"Range": "bytes=0-9"},
+    )
+
+    assert resposta.status_code == 200
+    assert "accept-ranges" not in resposta.headers
+    assert len(resposta.content) == int(resposta.headers["Content-Length"])
+    with _abrir(resposta) as zf:
+        assert sorted(zf.namelist()) == ["relatorio.csv", "relatorio.pdf"]
+
+
 def test_titulos_perigosos_viram_nomes_seguros(ambiente, tmp_path):
     titulos = ["../../x", "C:\\x", "CON", "", "a" * 300, "/etc/passwd", "..", "nul.txt"]
     for n, _ in enumerate(titulos, start=1):
@@ -681,7 +697,7 @@ def test_temporario_some_se_o_envio_cair(ambiente, monkeypatch):
         if mensagem["type"] == "http.response.body":
             raise OSError("cliente desconectou")
 
-    escopo = {"type": "http", "method": "GET", "headers": []}
+    escopo = {"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}
     with pytest.raises(OSError):
         asyncio.run(resposta(escopo, receive, send))
 

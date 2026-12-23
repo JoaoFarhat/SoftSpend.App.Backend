@@ -6,7 +6,7 @@ from services import assinatura_service, auth_service
 
 
 def get_current_user(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     authorization: str = Header(None),
 ):
     if not authorization or not authorization.startswith("Bearer "):
@@ -39,7 +39,7 @@ def get_current_user_id(usuario = Depends(get_current_user)) -> str:
 
 
 def exigir_assinatura(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ) -> None:
     """Bloqueia a rota sem assinatura (`docs/publicacao.md` §1.4).

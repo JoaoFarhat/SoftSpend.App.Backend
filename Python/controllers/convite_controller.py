@@ -18,7 +18,7 @@ router = APIRouter()
 def gerar_convite(
     request: Request,
     ciclo_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     # Só o dono, com assinatura (conferida no service, depois do papel).
@@ -31,7 +31,7 @@ def gerar_convite(
 def cancelar_convites(
     request: Request,
     ciclo_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     convite_service.cancelar(db, ciclo_id, user_id)
@@ -48,7 +48,7 @@ def cancelar_convites(
 def aceitar_convite(
     request: Request,
     corpo: AceitarConviteRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     return convite_service.aceitar(db, corpo.codigo, user_id)
@@ -59,7 +59,7 @@ def aceitar_convite(
 def listar_participantes(
     request: Request,
     ciclo_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     return convite_service.listar(db, ciclo_id, user_id)
@@ -71,7 +71,7 @@ def remover_participante(
     request: Request,
     ciclo_id: int,
     participante_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     convite_service.remover(db, ciclo_id, participante_id, user_id)

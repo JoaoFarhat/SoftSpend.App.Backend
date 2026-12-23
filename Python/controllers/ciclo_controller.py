@@ -20,7 +20,7 @@ router = APIRouter()
 
 @router.post("/ciclos", response_model=CicloResponse)
 @limiter.limit("20/minute")
-def criar_ciclo(request: Request, ciclo: CicloRequest, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def criar_ciclo(request: Request, ciclo: CicloRequest, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     # A assinatura é conferida dentro do service, só depois da busca por
     # `client_id`: o reenvio de um ciclo que já existe nunca é bloqueado
     # (`docs/assinatura.md` §3.3).
@@ -38,7 +38,7 @@ def get_ciclos_resumo(
     # Viagem compartilhada (regra 7): sem ele, só as próprias, como sempre —
     # o app publicado trata tudo o que vem aqui como dele. Só o app novo manda.
     compartilhadas: bool = Query(False),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     pagina = ciclo_service.get_ciclos_resumo(
@@ -51,7 +51,7 @@ def get_ciclos_resumo(
 
 @router.get("/ciclos/{ciclo_id}", response_model=CicloResponse)
 @limiter.limit("60/minute")
-def get_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def get_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return ciclo_service.ler_ciclo(db, ciclo_id, user_id)
 
 
@@ -66,9 +66,21 @@ class _PacoteTemporarioResponse(FileResponse):
     meio (o `send` levanta antes); o `finally` roda sempre.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.raw_headers[:] = [
+            (nome, valor) for nome, valor in self.raw_headers if nome.lower() != b"accept-ranges"
+        ]
+
     async def __call__(self, scope, receive, send):
+        escopo = dict(scope)
+        escopo["headers"] = [
+            (nome, valor)
+            for nome, valor in scope.get("headers", [])
+            if nome.lower() not in (b"range", b"if-range")
+        ]
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(escopo, receive, send)
         finally:
             export_service.apagar_pacote(self.path)
 
@@ -121,7 +133,7 @@ def exportar_ciclo(
     ciclo_id: int,
     formato: str = Query("pdf", pattern="^(pdf|csv|zip)$"),
     comprovantes: str = Query("imagem", pattern="^(imagem|link|nenhum)$"),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Relatorio dos gastos do ciclo.
@@ -174,7 +186,7 @@ def enviar_relatorio_por_email(
     request: Request,
     ciclo_id: int,
     corpo: RelatorioEmailRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Envia o relatorio do ciclo (PDF sem links ou CSV) para um e-mail.
@@ -235,12 +247,12 @@ def enviar_relatorio_por_email(
 
 @router.delete("/ciclos/{ciclo_id}", status_code=204)
 @limiter.limit("20/minute")
-def delete_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def delete_ciclo(request: Request, ciclo_id: int, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     ciclo_service.delete_ciclo(db, ciclo_id, user_id)
     return None
     
 
 @router.put("/ciclos/{ciclo_id}", response_model=CicloResponse)
 @limiter.limit("20/minute")
-def update_ciclo(request: Request, ciclo_id: int, ciclo_request: CicloRequest, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def update_ciclo(request: Request, ciclo_id: int, ciclo_request: CicloRequest, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return ciclo_service.update_ciclo(db, ciclo_id, user_id, ciclo_request)
