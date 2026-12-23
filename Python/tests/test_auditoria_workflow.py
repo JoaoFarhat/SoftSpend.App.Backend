@@ -45,3 +45,10 @@ def test_pip_audit_instalado_com_versao_fixa():
 
 def test_audita_o_requirements_do_servidor():
     assert "pip-audit -r Python/requirements.txt" in _TEXTO
+
+
+def test_excecao_temporaria_e_so_do_cve_do_imagemath():
+    assert _TEXTO.count("--ignore-vuln") == 1
+    assert "--ignore-vuln CVE-2026-137940" in _TEXTO
+    assert "ImageMath" in _TEXTO
+    assert "Pillow>=13.1" in _TEXTO
