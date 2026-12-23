@@ -204,12 +204,30 @@ def _espiar_travas(monkeypatch) -> list:
             travas.append(("ciclo", ciclo_id))
         return get_ciclo(db, ciclo_id, *args, **kwargs)
 
-    def espia_delete_ciclo(db, ciclo):
+    def espia_delete_ciclo(db, ciclo, *args):
         travas.append(("apagar ciclo", ciclo.id))
-        return delete_ciclo(db, ciclo)
+        return delete_ciclo(db, ciclo, *args)
 
     monkeypatch.setattr(ciclo_repository, "get_user_ciclo_by_id", espia_ciclo)
     monkeypatch.setattr(ciclo_repository, "delete_ciclo", espia_delete_ciclo)
+
+    dias_do_ciclo = dia_repository.listar_por_ciclo_para_atualizar
+    gastos_dos_dias = gasto_repository.listar_por_dias_para_atualizar
+
+    def espia_dias_do_ciclo(db, ciclo_id):
+        travas.append(("dias do ciclo", ciclo_id))
+        return dias_do_ciclo(db, ciclo_id)
+
+    def espia_gastos_dos_dias(db, dia_ids):
+        travas.append(("gastos dos dias", list(dia_ids)))
+        return gastos_dos_dias(db, dia_ids)
+
+    monkeypatch.setattr(
+        dia_repository, "listar_por_ciclo_para_atualizar", espia_dias_do_ciclo
+    )
+    monkeypatch.setattr(
+        gasto_repository, "listar_por_dias_para_atualizar", espia_gastos_dos_dias
+    )
 
     def espia_dia(db, dia_id, *args, **kwargs):
         if kwargs.get("para_atualizar"):
@@ -457,12 +475,111 @@ def test_delete_do_ciclo_trava_o_ciclo_antes_de_apagar(ambiente, monkeypatch):  
     ciclo = _viagem_dois_dias_um_gasto(client)
     travas = _espiar_travas(monkeypatch)
 
+    dia_ids = sorted(d["id"] for d in _dias_por_data(client, ciclo["id"]))
+
     response = client.delete(f"/ciclos/{ciclo['id']}")
 
     assert response.status_code == 204
-    assert travas == [("ciclo", ciclo["id"]), ("apagar ciclo", ciclo["id"])]
+    # Ciclo → dias (id crescente) → gastos, e só então a cascata.
+    assert travas == [
+        ("ciclo", ciclo["id"]),
+        ("dias do ciclo", ciclo["id"]),
+        ("gastos dos dias", dia_ids),
+        ("apagar ciclo", ciclo["id"]),
+    ]
     ambiente.session.commit()
     assert ambiente.session.get(models.Ciclo, ciclo["id"]) is None
+
+
+def test_gasto_lancado_antes_da_trava_do_ciclo_sai_com_a_viagem(
+    ambiente, monkeypatch  # noqa: F811
+):
+    """`DELETE /ciclos` não usa a foto de dias e gastos de antes da trava.
+
+    O gasto do outro aparelho chega depois que a viagem foi lida (sem trava,
+    pelo `exigir_dono`) e antes da leitura com trava de dias e gastos: tem de
+    sair junto, senão sobraria e o MySQL recusaria apagar o dia (500).
+    """
+    from repositories import ciclo_repository
+
+    client = ambiente.como(USER_A)
+    ciclo = _viagem_dois_dias_um_gasto(client)
+    dia_1, dia_2 = _dias_por_data(client, ciclo["id"])
+    engine = ambiente.session.get_bind()
+    original = ciclo_repository.get_user_ciclo_by_id
+
+    def com_corrida(db, ciclo_id, *args, **kwargs):
+        resultado = original(db, ciclo_id, *args, **kwargs)
+        if kwargs.get("para_atualizar"):
+            _gasto_de_outro_aparelho(engine, dia_2["id"], ciclo_id, "20.00")
+        return resultado
+
+    monkeypatch.setattr(ciclo_repository, "get_user_ciclo_by_id", com_corrida)
+
+    response = client.delete(f"/ciclos/{ciclo['id']}")
+
+    assert response.status_code == 204
+    ambiente.session.commit()
+    ambiente.session.expire_all()
+    assert ambiente.session.get(models.Ciclo, ciclo["id"]) is None
+    sobras = (
+        ambiente.session.query(models.Gasto)
+        .filter(models.Gasto.dia_id.in_([dia_1["id"], dia_2["id"]]))
+        .count()
+    )
+    assert sobras == 0
+
+
+def test_delete_do_dia_nao_apaga_gasto_movido_para_outro_dia(
+    ambiente, monkeypatch  # noqa: F811
+):
+    """A cascata de `Dia.gastos` apaga só os gastos lidos com trava.
+
+    O DELETE já tem `dia.gastos` na sessão (a foto de antes do PUT) quando
+    outro pedido move o gasto para o dia 2 e confirma. A leitura com trava
+    não o acha mais no dia 1; a cascata não pode apagá-lo pela lista velha
+    (no MySQL é o que a leitura comum do REPEATABLE READ devolveria).
+    """
+    from repositories import dia_repository
+
+    client = ambiente.como(USER_A)
+    ciclo = _viagem_dois_dias_um_gasto(client)
+    dia_1, dia_2 = _dias_por_data(client, ciclo["id"])
+    (gasto,) = dia_1["gastos"]
+    engine = ambiente.session.get_bind()
+    original = dia_repository.find_dia
+
+    def com_corrida(db, dia_id, *args, **kwargs):
+        dia = original(db, dia_id, *args, **kwargs)
+        if kwargs.get("para_atualizar"):
+            assert [g.id for g in dia.gastos] == [gasto["id"]]
+            valor = Decimal(gasto["valor"])
+            with Session(engine) as outra:
+                outra.query(models.Gasto).filter(
+                    models.Gasto.id == gasto["id"]
+                ).update({models.Gasto.dia_id: dia_2["id"]})
+                outra.query(models.Dia).filter(models.Dia.id == dia_1["id"]).update(
+                    {models.Dia.saldo: models.Dia.saldo + valor}
+                )
+                outra.query(models.Dia).filter(models.Dia.id == dia_2["id"]).update(
+                    {models.Dia.saldo: models.Dia.saldo - valor}
+                )
+                outra.commit()
+        return dia
+
+    monkeypatch.setattr(dia_repository, "find_dia", com_corrida)
+
+    response = client.delete(f"/dias/{dia_1['id']}")
+
+    assert response.status_code == 204
+    # O gasto já estava no dia 2: continua lá e continua no total.
+    assert _gasto_total(ambiente, ciclo["id"]) == Decimal("30.00")
+    ambiente.session.expire_all()
+    movido = ambiente.session.get(models.Gasto, gasto["id"])
+    assert movido is not None
+    assert movido.dia_id == dia_2["id"]
+    assert ambiente.session.get(models.Dia, dia_1["id"]) is None
+    assert ambiente.session.get(models.Dia, dia_2["id"]).saldo == Decimal("70.00")
 
 
 def test_delete_de_ciclo_de_outro_usuario_responde_404(ambiente, monkeypatch):  # noqa: F811

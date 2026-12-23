@@ -345,28 +345,7 @@ def _gasto(cliente: TestClient, dia_id: int, valor: str, client_id: str | None =
 # -------------------------------------------------------------------- casos
 
 
-_DEFEITO_CASCATA_DO_DIA = (
-    "Defeito achado por este teste (não corrigido aqui): com o PUT primeiro, "
-    "o `remover_dia` faz `db.delete(dia)` e a cascata do ORM (`Dia.gastos`, "
-    "delete-orphan, sem passive_deletes) carrega `dia.gastos` com leitura sem "
-    "trava — a foto do REPEATABLE READ, de antes do commit do PUT, ainda mostra "
-    "o gasto movido em A. O gasto é apagado de B sem descontar `gasto_total` "
-    "nem devolver o `saldo` de B."
-)
-
-
-@pytest.mark.parametrize(
-    "primeiro",
-    [
-        "apagar",
-        pytest.param(
-            "mover",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason=_DEFEITO_CASCATA_DO_DIA
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("primeiro", ["apagar", "mover"])
 def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primeiro):
     """(1) `PUT /gastos/{id}` de A para B junto com `DELETE /dias/{A}`.
 
@@ -375,6 +354,11 @@ def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primei
     primeiro, o gasto some com A e o PUT recebe 404; se o PUT, o gasto já
     está em B quando o DELETE apaga A, e fica. Nos dois, nada de deadlock e
     as contas fecham.
+
+    Com o PUT primeiro, a foto do REPEATABLE READ do DELETE ainda mostra o
+    gasto em A; a cascata de `Dia.gastos` lia essa foto e apagava o gasto de
+    B sem descontar nada. Agora ela recebe só os gastos lidos com trava
+    (`dia_repository.remover_dia`).
     """
     dono = api.usuario("dono")
     convidado = api.usuario("convidado")
@@ -415,6 +399,66 @@ def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primei
         assert mover.status_code == 404, mover.text
         assert gastos == {fica["id"]: dia_b}
         assert gasto_total == Decimal("5.00")
+
+
+@pytest.mark.parametrize("primeiro", ["apagar", "lancar"])
+def test_lancar_gasto_enquanto_a_viagem_e_apagada(api, monkeypatch, primeiro):
+    """(5) `POST /dias/{id}/gastos` junto com `DELETE /ciclos/{id}`.
+
+    O convidado lança e o dono apaga a viagem (contas diferentes para fixar a
+    ordem, uma rodada em cada). Se o DELETE pega a viagem primeiro, o
+    lançamento acha a viagem apagada e recebe 404; se o lançamento, o gasto
+    novo — fora da foto do REPEATABLE READ do DELETE — sai junto com a
+    viagem: sem ele a cascata tentaria apagar o dia com um gasto dentro e o
+    MySQL recusaria (FK sem `ON DELETE CASCADE`, 500).
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    _gasto(api.como(dono), dia_a, "10.00")
+    _gasto(api.como(dono), dia_b, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "apagar" else convidado
+    )
+
+    lancar, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post(
+            f"/dias/{dia_a}/gastos",
+            json={
+                "client_id": f"gasto-{uuid.uuid4().hex[:12]}",
+                "titulo": "Táxi",
+                "valor": "20.00",
+                "categoria": "TRANSPORTE",
+            },
+        ),
+        lambda: api.como(dono).delete(f"/ciclos/{v['ciclo']}"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    if primeiro == "lancar":
+        assert lancar.status_code == 200, lancar.text
+    else:
+        assert lancar.status_code == 404, lancar.text
+    with api.engine.connect() as conexao:
+        ciclos = conexao.execute(
+            text("SELECT COUNT(*) FROM ciclos WHERE id = :id"), {"id": v["ciclo"]}
+        ).scalar_one()
+        dias = conexao.execute(
+            text("SELECT COUNT(*) FROM dias WHERE id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": [dia_a, dia_b]},
+        ).scalar_one()
+        gastos = conexao.execute(
+            text("SELECT COUNT(*) FROM gastos_dia WHERE dia_id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": [dia_a, dia_b]},
+        ).scalar_one()
+    assert (ciclos, dias, gastos) == (0, 0, 0)
 
 
 def test_dois_gastos_com_o_mesmo_client_id_ao_mesmo_tempo(api, monkeypatch):

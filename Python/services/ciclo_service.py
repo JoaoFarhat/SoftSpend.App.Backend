@@ -6,7 +6,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from dtos.ciclo import CicloResponse, CicloRequest
 from dtos.tipos import MOEDA_PADRAO
-from repositories import ciclo_repository, participante_repository
+from repositories import (
+    ciclo_repository,
+    dia_repository,
+    gasto_repository,
+    participante_repository,
+)
 from services import acesso_ciclo, assinatura_service
 from fastapi import HTTPException
 
@@ -139,14 +144,20 @@ def update_ciclo(db: Session, ciclo_id: int, user_id: str, ciclo_request: CicloR
 
 @transacional
 def delete_ciclo(db: Session, ciclo_id: int, user_id: str):
-    # Trava o ciclo antes da cascata do ORM (que apaga gastos e depois dias):
-    # mesma ordem do resto do servidor (ciclo → dia(s) → gasto), então não
-    # cruza com um `DELETE /dias` ou um gasto lançado ao mesmo tempo.
+    # Trava o ciclo, depois os dias (id crescente) e os gastos — mesma ordem
+    # do resto do servidor, então não cruza com um `DELETE /dias` ou um gasto
+    # lançado ao mesmo tempo. Dias e gastos vêm de leitura com trava, não da
+    # foto do REPEATABLE READ: um gasto lançado logo antes da trava do ciclo
+    # entra na cascata (ver `ciclo_repository.delete_ciclo`).
     # Só o dono apaga; a cascata do banco leva os participantes junto.
     acesso_ciclo.exigir_dono(db, ciclo_id, user_id)
     ciclo = ciclo_repository.get_user_ciclo_by_id(
-        db, ciclo_id, user_id, para_atualizar=True
+        db, ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
     )
     if not ciclo:
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
-    return ciclo_repository.delete_ciclo(db, ciclo)
+    dias = dia_repository.listar_por_ciclo_para_atualizar(db, ciclo.id)
+    gastos = gasto_repository.listar_por_dias_para_atualizar(
+        db, [dia.id for dia in dias]
+    )
+    return ciclo_repository.delete_ciclo(db, ciclo, dias, gastos)
