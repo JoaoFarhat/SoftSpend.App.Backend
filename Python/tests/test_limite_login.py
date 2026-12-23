@@ -205,7 +205,10 @@ def test_depois_de_quinze_minutos_o_login_passa(ambiente):
     ainda_bloqueada = _login(client, senha=SENHA, ip="203.0.113.22")
     assert ainda_bloqueada.status_code == 429
     assert int(ainda_bloqueada.headers["Retry-After"]) == 10
-    assert "em 1 minuto" in ainda_bloqueada.json()["error"]
+    assert ainda_bloqueada.json()["error"] == (
+        "Muitas tentativas de senha para este e-mail. "
+        'Tente de novo em 1 minuto ou use "Esqueci minha senha".'
+    )
 
     relogio.avancar(10)
     resposta = _login(client, senha=SENHA, ip="203.0.113.22")
