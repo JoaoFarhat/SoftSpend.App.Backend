@@ -1,5 +1,6 @@
 from decimal import Decimal
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 import models
 
 def find_dia(db: Session, dia_id: int, para_atualizar: bool = False):
@@ -87,5 +88,30 @@ def incrementar_saldo(db: Session, dia_id: int, valor: Decimal):
         synchronize_session="fetch",
     )
 
-def remover_dia(db: Session, dia: models.Dia):
+def listar_por_ciclo_para_atualizar(db: Session, ciclo_id: int):
+    # Todos os dias da viagem com bloqueio, em ordem crescente de id (a ordem
+    # das travas do servidor). A leitura com trava vê o dia que outro pedido
+    # gravou depois da foto do REPEATABLE READ; `populate_existing` traz o
+    # valor atual mesmo de dia já na sessão.
+    return (
+        db.query(models.Dia)
+        .filter(models.Dia.ciclo_id == ciclo_id)
+        .order_by(models.Dia.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+
+
+def remover_dia(db: Session, dia: models.Dia, gastos: list):
+    """Apaga o dia e exatamente os `gastos` dados (os lidos com trava).
+
+    A cascata do ORM (`Dia.gastos`, delete-orphan) carregaria `dia.gastos`
+    com leitura comum, que no REPEATABLE READ do MySQL ainda mostra um gasto
+    que outro pedido já moveu para outro dia — e o apagaria lá, sem
+    descontar nada. `set_committed_value` entrega à cascata a lista travada
+    como se fosse o que está no banco: ela não lê nada e apaga só esses, um
+    a um pelo ORM (limpeza do comprovante e vínculo com a fatura juntos).
+    """
+    set_committed_value(dia, "gastos", list(gastos))
     db.delete(dia)

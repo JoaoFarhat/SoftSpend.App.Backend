@@ -954,13 +954,24 @@ Para evitar criação duplicada quando o app não recebe a resposta do `POST` (e
   carregar_viagem=False)`) e só então o dia (`find_dia(..., para_atualizar=True)`;
   sumiu no meio, 404). O `remover_dia` soma e apaga os gastos de uma leitura com
   `FOR UPDATE` de `gastos_dia` (`listar_por_dia_para_atualizar`), não de
-  `dia.gastos`. `DELETE`/`PUT /gastos/{id}` (`gasto_service._travar_gasto`) leem
+  `dia.gastos`, e entrega à cascata do ORM exatamente essa lista
+  (`set_committed_value` em `dia_repository.remover_dia`): a cascata não lê
+  `dia.gastos` sozinha, porque a leitura comum do REPEATABLE READ ainda
+  mostraria um gasto que outro pedido já moveu e o apagaria do dia novo.
+  `DELETE`/`PUT /gastos/{id}` (`gasto_service._travar_gasto`) leem
   o gasto sem trava, conferem o dono e, ao mover, o dia novo (404 se não existe
   ou é de outro usuário, 400 se é de outro ciclo) **antes** de travar qualquer
   coisa; então travam o ciclo, os dias (atual e novo) por id crescente e o
   gasto. Se o gasto mudou de dia no meio, refazem uma vez (o ciclo já travado
   não é travado de novo) e depois respondem 409. `DELETE /ciclos/{id}` trava o
-  ciclo antes da cascata do ORM. Testes em `tests/test_remover_dia_corrida.py`
+  ciclo (sem carregar a viagem), depois os dias por id crescente
+  (`dia_repository.listar_por_ciclo_para_atualizar`) e os gastos deles
+  (`gasto_repository.listar_por_dias_para_atualizar`), e a cascata do ORM
+  recebe só essas listas (`ciclo_repository.delete_ciclo`): um gasto lançado
+  logo antes da trava do ciclo sai junto, em vez de sobrar e o MySQL recusar
+  apagar o dia (500). Nada de `passive_deletes`: a FK `gastos_dia.dia_id` não
+  tem `ON DELETE CASCADE` e a limpeza dos comprovantes depende do
+  `after_delete` do ORM. Testes em `tests/test_remover_dia_corrida.py`
   (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql.py` (job
   `migrations-mysql`; dois pedidos reais em duas threads, fixture comum em
   `tests/mysql_teste.py`).

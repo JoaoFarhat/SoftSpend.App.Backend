@@ -201,10 +201,9 @@ def remover_dia(db: Session, dia_id: int, user_id: str):
     # `gasto_total` velho para leituras posteriores na mesma sessao.
     db.expire(dia.ciclo, ["gasto_total"])
 
-    # Um a um pelo ORM, para a limpeza dos comprovantes (`after_delete`) e a
-    # cascata do vínculo com a fatura valerem também para o gasto novo.
-    for gasto in gastos:
-        gasto_repository.remover_gasto(db, gasto)
-    dia_repository.remover_dia(db, dia)
+    # Apaga só os gastos travados, um a um pelo ORM (limpeza dos comprovantes
+    # no `after_delete` e cascata do vínculo com a fatura). A cascata de
+    # `Dia.gastos` não lê nada por conta própria (ver `dia_repository`).
+    dia_repository.remover_dia(db, dia, gastos)
 
     return None

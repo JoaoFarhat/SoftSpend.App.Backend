@@ -1,5 +1,6 @@
 from decimal import Decimal
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 import models
 from dtos.tipos import MOEDA_PADRAO
 from services import acesso_ciclo
@@ -168,5 +169,20 @@ def update_ciclo(db: Session, ciclo: models.Ciclo, ciclo_request):
     db.refresh(ciclo)
     return ciclo
 
-def delete_ciclo(db: Session, ciclo: models.Ciclo):
+def delete_ciclo(db: Session, ciclo: models.Ciclo, dias: list, gastos: list):
+    """Apaga a viagem com exatamente os `dias` e `gastos` lidos com trava.
+
+    Sem isso a cascata do ORM leria `ciclo.dias` e `dia.gastos` sem trava, e
+    a foto do REPEATABLE READ (tirada antes de o ciclo ser travado) não
+    mostra um gasto lançado por outro pedido logo antes: ele sobraria e o
+    MySQL recusaria apagar o dia (FK `gastos_dia.dia_id` sem `ON DELETE
+    CASCADE`, 500). Os gastos saem um a um pelo ORM (comprovantes e vínculo
+    com a fatura juntos); participantes e convites pela cascata do banco.
+    """
+    por_dia: dict[int, list] = {dia.id: [] for dia in dias}
+    for gasto in gastos:
+        por_dia[gasto.dia_id].append(gasto)
+    set_committed_value(ciclo, "dias", list(dias))
+    for dia in dias:
+        set_committed_value(dia, "gastos", por_dia[dia.id])
     db.delete(ciclo)
