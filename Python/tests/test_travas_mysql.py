@@ -474,6 +474,84 @@ def test_lancar_gasto_enquanto_a_viagem_e_apagada(api, monkeypatch, primeiro):
     assert (ciclos, dias, gastos) == (0, 0, 0)
 
 
+@pytest.mark.parametrize("primeiro", ["apagar", "lancar"])
+def test_lancar_gasto_enquanto_o_dono_apaga_a_conta(api, monkeypatch, primeiro):
+    """(6) `POST /dias/{id}/gastos` do convidado junto com `DELETE /auth/conta` do dono.
+
+    Mesmo defeito do caso 5, pela cascata de `User.ciclos`: o gasto lançado
+    fora da foto do REPEATABLE READ do DELETE sobraria e o MySQL recusaria
+    apagar o dia (500). O dono tem duas viagens; o convidado lança na
+    primeira, que é a primeira trava do DELETE. Se o DELETE pega a viagem
+    primeiro, o lançamento recebe 404; se o lançamento, o gasto sai junto.
+    Nos dois, a conta, as viagens, os dias e os gastos somem.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v1 = _viagem(api, dono)
+    v2 = _viagem(api, dono, dias=1)
+    _convidar(api, v1["ciclo"], convidado)
+    dia_a, dia_b = v1["dias"]
+    _gasto(api.como(dono), dia_a, "10.00")
+    _gasto(api.como(dono), dia_b, "5.00")
+    _gasto(api.como(dono), v2["dias"][0], "7.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "apagar" else convidado
+    )
+
+    lancar, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post(
+            f"/dias/{dia_a}/gastos",
+            json={
+                "client_id": f"gasto-{uuid.uuid4().hex[:12]}",
+                "titulo": "Táxi",
+                "valor": "20.00",
+                "categoria": "TRANSPORTE",
+            },
+        ),
+        lambda: api.como(dono).delete("/auth/conta"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    if primeiro == "lancar":
+        assert lancar.status_code == 200, lancar.text
+    else:
+        assert lancar.status_code == 404, lancar.text
+    ciclo_ids = [v1["ciclo"], v2["ciclo"]]
+    dia_ids = v1["dias"] + v2["dias"]
+    with api.engine.connect() as conexao:
+        contas = conexao.execute(
+            text("SELECT COUNT(*) FROM users WHERE id = :id"), {"id": dono}
+        ).scalar_one()
+        ciclos = conexao.execute(
+            text("SELECT COUNT(*) FROM ciclos WHERE id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": ciclo_ids},
+        ).scalar_one()
+        dias = conexao.execute(
+            text("SELECT COUNT(*) FROM dias WHERE id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": dia_ids},
+        ).scalar_one()
+        gastos = conexao.execute(
+            text("SELECT COUNT(*) FROM gastos_dia WHERE dia_id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": dia_ids},
+        ).scalar_one()
+        participantes = conexao.execute(
+            text("SELECT COUNT(*) FROM ciclo_participantes WHERE user_id = :id"),
+            {"id": convidado},
+        ).scalar_one()
+        convidado_existe = conexao.execute(
+            text("SELECT COUNT(*) FROM users WHERE id = :id"), {"id": convidado}
+        ).scalar_one()
+    assert (contas, ciclos, dias, gastos, participantes) == (0, 0, 0, 0, 0)
+    assert convidado_existe == 1
+
+
 def test_dois_gastos_com_o_mesmo_client_id_ao_mesmo_tempo(api, monkeypatch):
     """(2) Dois `POST /dias/{id}/gastos` com o mesmo `client_id`: um gasto só.
 
