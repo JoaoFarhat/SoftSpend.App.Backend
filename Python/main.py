@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from database import get_db
@@ -69,8 +70,15 @@ async def lifespan(_app: FastAPI):
             await pluggy_eventos_service.parar_worker(tarefa)
 
 
-app = FastAPI(
+class FastAPIRotasAchatadas(FastAPI):
+    @property
+    def routes(self):
+        return [contexto.route for contexto in iter_route_contexts(self.router.routes)]
+
+
+app = FastAPIRotasAchatadas(
     lifespan=lifespan,
+    strict_content_type=False,
     docs_url="/docs" if DOCS_ENABLED else None,
     redoc_url="/redoc" if DOCS_ENABLED else None,
     openapi_url="/openapi.json" if DOCS_ENABLED else None,
@@ -131,7 +139,7 @@ def _healthcheck_local(request: Request) -> bool:
 
 @app.get("/health", include_in_schema=False)
 @limiter.limit("30/minute", key_func=get_real_ip, exempt_when=_healthcheck_local)
-def health_check(request: Request, db: Session = Depends(get_db)):
+def health_check(request: Request, db: Session = Depends(get_db, scope="function")):
     try:
         db.execute(text("SELECT 1"))
         return JSONResponse(content={"status": "ok"})

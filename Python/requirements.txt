@@ -1,4 +1,4 @@
-fastapi>=0.112,<0.113
+fastapi>=0.168,<0.169
 slowapi>=0.1.10,<0.2
 uvicorn>=0.30,<0.31
 sqlalchemy>=2.0,<3.0
@@ -12,7 +12,7 @@ pymysql>=1.1,<2.0
 # SDK oficial da Anthropic: leitura de comprovante e fatura pelo Claude
 # (docs/leitura-por-claude.md §2; só services/claude_client.py importa).
 anthropic>=2.20,<3.0
-python-multipart>=0.0.9,<0.1
+python-multipart>=0.0.31,<0.1
 filetype>=1.2,<2.0
 Pillow>=13.0,<14.0
 httpx>=0.27,<1.0

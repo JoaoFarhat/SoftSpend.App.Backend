@@ -24,25 +24,25 @@ TAMANHO_MAXIMO_IMAGEM_COMPROVANTE = TAMANHO_MAXIMO_PDF
 
 @router.post("/dias/{dia_id}/gastos", response_model=GastoResponse)
 @limiter.limit("300/minute")
-def criar_gasto(request: Request, dia_id: int, gasto: GastoRequest, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def criar_gasto(request: Request, dia_id: int, gasto: GastoRequest, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return gasto_service.criar_gasto(db, dia_id, gasto, user_id)
 
 
 @router.get("/gastos/{gasto_id}", response_model=GastoDetalheResponse)
 @limiter.limit("60/minute")
-def buscar_gasto(request: Request, gasto_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def buscar_gasto(request: Request, gasto_id: int, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return gasto_service.buscar_gasto(db, gasto_id, user_id)
 
 
 @router.put("/gastos/{gasto_id}", response_model=GastoResponse)
 @limiter.limit("300/minute")
-def atualizar_gasto(request: Request, gasto_id: int, gasto: GastoRequest, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def atualizar_gasto(request: Request, gasto_id: int, gasto: GastoRequest, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return gasto_service.atualizar_gasto(db, gasto_id, gasto, user_id)
 
 
 @router.delete("/gastos/{gasto_id}", status_code=204)
 @limiter.limit("120/minute")
-def deletar_gasto(request: Request, gasto_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def deletar_gasto(request: Request, gasto_id: int, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return gasto_service.remover_gasto(db, gasto_id, user_id)
 
 
@@ -124,7 +124,7 @@ async def _ler_arquivo(
 async def extrair_gasto_de_imagem(
     request: Request,
     imagem: UploadFile = File(...),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     conteudo, mime = await _ler_arquivo(imagem, permitir_pdf=True)
@@ -161,7 +161,7 @@ async def anexar_comprovante(
     request: Request,
     gasto_id: int,
     imagem: UploadFile = File(...),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     conteudo, mime = await _ler_arquivo(
@@ -177,5 +177,5 @@ async def anexar_comprovante(
 
 @router.delete("/gastos/{gasto_id}/comprovante", response_model=GastoResponse)
 @limiter.limit("120/minute")
-def remover_comprovante(request: Request, gasto_id: int, db: Session = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+def remover_comprovante(request: Request, gasto_id: int, db: Session = Depends(get_db, scope="function"), user_id: str = Depends(get_current_user_id)):
     return gasto_service.remover_comprovante(db, gasto_id, user_id)

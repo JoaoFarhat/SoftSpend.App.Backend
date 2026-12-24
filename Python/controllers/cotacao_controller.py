@@ -19,7 +19,7 @@ def obter_cotacao(
     request: Request,
     moeda: str,
     data: Optional[date] = Query(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Venda do fechamento PTAX sugerida ao gasto (`docs/cotacao-do-dia.md`).
