@@ -96,3 +96,16 @@ rotas de viagem/fatura/conta com o `get_db` de verdade, caso de uso que
 falha no meio, vaga devolvida em qualquer exceção, sem assinatura não
 reserva) e `tests/test_redefinicao_senha.py` (a tentativa contada sobrevive
 ao erro).
+
+## 3. Exceção temporária da auditoria de dependências
+
+O workflow de auditoria ignora, por ora, somente `CVE-2026-137940` do
+Pillow. O defeito fica no `ImageMath`, que o backend não usa — a leitura de
+comprovantes usa só `Image`/`ImageOps` para validar, orientar, reduzir e
+gerar miniatura. A correção já entrou no repositório do Pillow, mas a versão
+corrigida `13.1.0` ainda não foi publicada no PyPI; a previsão upstream é
+02/01/2027.
+
+Quando o Pillow `13.1.0` sair, remover o `--ignore-vuln` do workflow e, no
+mesmo PR, subir o piso para `Pillow>=13.1`. Qualquer outro aviso do
+`pip-audit` continua falhando o job.

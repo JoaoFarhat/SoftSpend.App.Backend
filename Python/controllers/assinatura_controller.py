@@ -63,7 +63,7 @@ async def _ler_json_do_webhook(request: Request):
 @limiter.limit("60/minute")
 def obter_assinatura(
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Estado da assinatura e o `app_account_token` para a compra no StoreKit.
@@ -78,7 +78,7 @@ def obter_assinatura(
 def registrar_transacao(
     request: Request,
     corpo: TransacaoRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Recebe a `jwsRepresentation` do StoreKit 2 (`docs/assinatura.md` §2.3)."""
@@ -120,7 +120,7 @@ def _processar(db: Session, signed_payload: str) -> JSONResponse:
 
 @router.post("/api/webhooks/apple", include_in_schema=False)
 @limiter.limit("300/minute", key_func=get_real_ip)
-async def webhook_apple(request: Request, db: Session = Depends(get_db)):
+async def webhook_apple(request: Request, db: Session = Depends(get_db, scope="function")):
     """App Store Server Notifications V2.
 
     Sempre registrada, sem login: a única autenticação é a assinatura do
@@ -143,7 +143,7 @@ async def webhook_apple(request: Request, db: Session = Depends(get_db)):
 def registrar_compra_google(
     request: Request,
     corpo: CompraGoogleRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     """Recebe o `purchaseToken` da compra no Google Play (`docs/assinatura.md` §9.3)."""
@@ -211,7 +211,7 @@ def _processar_google(db: Session, authorization: str | None, corpo) -> JSONResp
 
 @router.post("/api/webhooks/google", include_in_schema=False)
 @limiter.limit("300/minute", key_func=get_real_ip)
-async def webhook_google(request: Request, db: Session = Depends(get_db)):
+async def webhook_google(request: Request, db: Session = Depends(get_db, scope="function")):
     """Notificações em tempo real do Google Play (Pub/Sub por push).
 
     Sem login: a autenticação é o token OIDC que o Pub/Sub manda no

@@ -45,7 +45,7 @@ def _montar_auth_response(usuario, access_token: str, refresh_token: str) -> Aut
 
 @router.post("/register", response_model=AuthResponse)
 @limiter.limit("3/minute", key_func=get_real_ip)
-def register(request: Request, dados: RegisterRequest, db: Session = Depends(get_db)):
+def register(request: Request, dados: RegisterRequest, db: Session = Depends(get_db, scope="function")):
     try:
         usuario, access_token, refresh_token = auth_service.cadastrar_e_entrar(db, dados)
         return _montar_auth_response(usuario, access_token, refresh_token)
@@ -66,16 +66,18 @@ def _resposta_limite_login(request: Request, retry_after: int):
 
 @router.post("/login", response_model=AuthResponse)
 @limiter.limit("5/minute", key_func=get_real_ip)
-def login(request: Request, dados: LoginRequest, db: Session = Depends(get_db)):
-    espera = limite_login.espera_bloqueio(dados.email)
+def login(request: Request, dados: LoginRequest, db: Session = Depends(get_db, scope="function")):
+    espera = limite_login.reservar_tentativa(dados.email)
     if espera is not None:
         return _resposta_limite_login(request, espera)
 
     try:
         usuario, access_token, refresh_token = auth_service.login(db, dados)
     except ValueError as e:
-        limite_login.registrar_erro(dados.email)
         raise HTTPException(status_code=401, detail=str(e))
+    except Exception:
+        limite_login.desfazer_tentativa(dados.email)
+        raise
 
     limite_login.zerar(dados.email)
     return _montar_auth_response(usuario, access_token, refresh_token)
@@ -84,7 +86,7 @@ def login(request: Request, dados: LoginRequest, db: Session = Depends(get_db)):
 @router.post("/refresh", response_model=AuthResponse)
 @limiter.limit("60/minute", key_func=get_real_ip)
 def refresh(
-    request: Request, dados: RefreshRequest, db: Session = Depends(get_db)
+    request: Request, dados: RefreshRequest, db: Session = Depends(get_db, scope="function")
 ):
     try:
         usuario, access_token, refresh_token = auth_service.refresh_access_token(
@@ -97,7 +99,7 @@ def refresh(
 
 @router.post("/logout", status_code=204)
 @limiter.limit("30/minute", key_func=get_real_ip)
-def logout(request: Request, dados: LogoutRequest, db: Session = Depends(get_db)):
+def logout(request: Request, dados: LogoutRequest, db: Session = Depends(get_db, scope="function")):
     auth_service.logout(db, dados.refresh_token)
     return None
 
@@ -106,7 +108,7 @@ def logout(request: Request, dados: LogoutRequest, db: Session = Depends(get_db)
 @limiter.limit("10/minute")
 def excluir_conta(
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     auth_service.excluir_conta(db, user_id)
@@ -122,7 +124,7 @@ def esqueci_senha(
     request: Request,
     dados: EsqueciSenhaRequest,
     background: BackgroundTasks,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     """Manda um codigo de 6 digitos se houver conta. A resposta e a mesma com ou
     sem conta (nao revela quem e cliente); o e-mail sai em background."""
@@ -145,7 +147,7 @@ def esqueci_senha(
 
 @router.post("/senha/redefinir", status_code=204)
 @limiter.limit("5/minute", key_func=get_real_ip)
-def redefinir_senha(request: Request, dados: RedefinirSenhaRequest, db: Session = Depends(get_db)):
+def redefinir_senha(request: Request, dados: RedefinirSenhaRequest, db: Session = Depends(get_db, scope="function")):
     """Troca a senha com o codigo e encerra todas as sessoes. Qualquer falha do
     codigo (errado, expirado, sem pedido, sem conta) e o mesmo 400."""
     try:

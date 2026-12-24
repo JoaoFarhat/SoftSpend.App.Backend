@@ -55,6 +55,15 @@ def test_dois_campos_invalidos_lista_os_dois(ambiente):  # noqa: F811
     assert corpo["campos"] == ["valor_total", "titulo"]
 
 
+def test_json_sem_content_type_continua_sendo_lido(ambiente):  # noqa: F811
+    client = ambiente.como(USER_A)
+
+    resposta = client.post("/ciclos", content=b"{}")
+
+    assert resposta.status_code == 422
+    assert resposta.json()["campos"] == ["valor_total", "periodo", "diaria", "titulo"]
+
+
 def test_resposta_nao_vaza_o_valor_enviado(ambiente):  # noqa: F811
     client = ambiente.como(USER_A)
     titulo_longo = "x" * 101

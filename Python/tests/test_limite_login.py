@@ -12,6 +12,9 @@ import hashlib
 import importlib
 import logging
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -147,6 +150,12 @@ def _redefinir(client, codigo, email=EMAIL, senha=NOVA_SENHA):
     )
 
 
+def _auth_service_da_rota():
+    from controllers import auth_controller
+
+    return auth_controller.auth_service
+
+
 def _mensagem_limite_conta(retry_after: int) -> str:
     minutos = max(1, (retry_after + 59) // 60)
     unidade = "minuto" if minutos == 1 else "minutos"
@@ -205,7 +214,10 @@ def test_depois_de_quinze_minutos_o_login_passa(ambiente):
     ainda_bloqueada = _login(client, senha=SENHA, ip="203.0.113.22")
     assert ainda_bloqueada.status_code == 429
     assert int(ainda_bloqueada.headers["Retry-After"]) == 10
-    assert "em 1 minuto" in ainda_bloqueada.json()["error"]
+    assert ainda_bloqueada.json()["error"] == (
+        "Muitas tentativas de senha para este e-mail. "
+        'Tente de novo em 1 minuto ou use "Esqueci minha senha".'
+    )
 
     relogio.avancar(10)
     resposta = _login(client, senha=SENHA, ip="203.0.113.22")
@@ -305,6 +317,69 @@ def test_nenhum_log_tem_o_email(ambiente, caplog):
     assert not [texto for texto in textos if EMAIL in texto]
 
 
+def test_rajada_simultanea_so_deixa_dez_conferirem_a_senha(ambiente, monkeypatch):
+    client, _, _, limite_login = ambiente
+    _cadastrar(client)
+    auth_service = _auth_service_da_rota()
+
+    total = 30
+    portao = threading.Barrier(total)
+    conferencias_senha = 0
+    trava_contagem = threading.Lock()
+
+    def login_falso_lento(_db, _dados):
+        nonlocal conferencias_senha
+        with trava_contagem:
+            conferencias_senha += 1
+        time.sleep(0.2)
+        raise ValueError("E-mail ou senha incorretos.")
+
+    monkeypatch.setattr(auth_service, "login", login_falso_lento)
+
+    def tentar(indice):
+        portao.wait(timeout=10)
+        return _login(
+            client,
+            senha=SENHA_ERRADA,
+            ip=f"198.51.100.{101 + indice}",
+        )
+
+    with ThreadPoolExecutor(max_workers=total) as executor:
+        futuros = [executor.submit(tentar, indice) for indice in range(total)]
+        respostas = [futuro.result(timeout=15) for futuro in futuros]
+
+    assert conferencias_senha == limite_login.MAX_ERROS
+    assert len([r for r in respostas if r.status_code == 401]) == limite_login.MAX_ERROS
+    bloqueadas = [r for r in respostas if r.status_code == 429]
+    assert len(bloqueadas) == total - limite_login.MAX_ERROS
+    for resposta in bloqueadas:
+        _assert_429_de_conta(resposta)
+
+
+def test_erro_interno_no_login_desfaz_a_tentativa_reservada(ambiente, monkeypatch):
+    client, _, _, limite_login = ambiente
+    _cadastrar(client)
+    auth_service = _auth_service_da_rota()
+
+    quebrar = limite_login.MAX_ERROS
+
+    def login_instavel(_db, _dados):
+        nonlocal quebrar
+        if quebrar:
+            quebrar -= 1
+            raise RuntimeError("falha interna de teste")
+        raise ValueError("E-mail ou senha incorretos.")
+
+    monkeypatch.setattr(auth_service, "login", login_instavel)
+
+    for _ in range(limite_login.MAX_ERROS):
+        with pytest.raises(RuntimeError, match="falha interna de teste"):
+            _login(client, senha=SENHA_ERRADA)
+
+    resposta = _login(client, senha=SENHA_ERRADA)
+    assert resposta.status_code == 401, resposta.text
+
+
 def test_chave_e_sha256_do_email_normalizado():
     from services import limite_login
 
@@ -338,7 +413,7 @@ def test_espera_cobre_erros_contados_antes_do_bloqueio(monkeypatch):
         limite_login.limpar()
 
 
-def test_descarta_as_chaves_mais_velhas_no_teto(monkeypatch):
+def test_descarta_as_chaves_menos_recentemente_usadas_no_teto(monkeypatch):
     from services import limite_login
 
     monkeypatch.setattr(limite_login, "MAX_CHAVES", 3)
@@ -357,5 +432,28 @@ def test_descarta_as_chaves_mais_velhas_no_teto(monkeypatch):
             relogio.avancar(indice + 1)
 
         assert limite_login.espera_bloqueio("antigo@example.com") is None
+    finally:
+        limite_login.limpar()
+
+
+def test_conta_atacada_que_tenta_no_meio_nao_e_expulsa_por_emails_novos(monkeypatch):
+    from services import limite_login
+
+    monkeypatch.setattr(limite_login, "MAX_CHAVES", 3)
+    relogio = _Relogio()
+    monkeypatch.setattr(limite_login, "_agora", lambda: relogio.agora)
+    limite_login.limpar()
+    try:
+        atacada = "atacada@example.com"
+        for _ in range(limite_login.MAX_ERROS):
+            assert limite_login.reservar_tentativa(atacada) is None
+        assert limite_login.reservar_tentativa(atacada) is not None
+
+        assert limite_login.reservar_tentativa("enche-um@example.com") is None
+        assert limite_login.reservar_tentativa(atacada) is not None
+        assert limite_login.reservar_tentativa("enche-dois@example.com") is None
+        assert limite_login.reservar_tentativa("enche-tres@example.com") is None
+
+        assert limite_login.reservar_tentativa(atacada) is not None
     finally:
         limite_login.limpar()

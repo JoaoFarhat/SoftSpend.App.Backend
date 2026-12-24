@@ -14,6 +14,7 @@ permissions:
 jobs:
   auditoria:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,4 +30,8 @@ jobs:
           python -m pip install "pip-audit==2.10.1"
 
       - name: Auditar dependências
-        run: pip-audit -r Python/requirements.txt
+        # Exceção temporária só para CVE-2026-137940: o CVE é no ImageMath,
+        # que o backend não usa (só Image/ImageOps). A correção sai no Pillow
+        # 13.1.0, previsto para 02/01/2027; ao publicar, remover a exceção e
+        # subir o piso para Pillow>=13.1.
+        run: pip-audit -r Python/requirements.txt --ignore-vuln CVE-2026-137940

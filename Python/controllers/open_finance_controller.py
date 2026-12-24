@@ -122,7 +122,7 @@ async def sincronizar_item(
 @limiter.limit("60/minute")
 def listar_conexoes(
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     return open_finance_repository.listar_conexoes(db, user_id)
@@ -138,7 +138,7 @@ def listar_cartoes(
     antes_de: str | None = Query(None, min_length=1, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     pagina = open_finance_repository.listar_cartoes(
@@ -163,7 +163,7 @@ def listar_faturas(
     antes_de: str | None = Query(None, min_length=1, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     cartao = open_finance_repository.buscar_cartao(db, user_id, cartao_id)
@@ -188,7 +188,7 @@ def listar_faturas(
 def detalhar_fatura(
     request: Request,
     fatura_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     fatura = open_finance_repository.buscar_fatura(db, user_id, fatura_id)
@@ -209,7 +209,7 @@ def listar_transacoes(
     antes_de: str | None = Query(None, min_length=1, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=1000),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     cartao = open_finance_repository.buscar_cartao(db, user_id, cartao_id)
@@ -233,7 +233,7 @@ def listar_transacoes(
 @limiter.limit("60/minute")
 def listar_matches(
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     return open_finance_repository.listar_matches_usuario(db, user_id)
@@ -247,7 +247,7 @@ def listar_matches(
 def confirmar_match(
     request: Request,
     match_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     match = open_finance_reconciliation_service.confirmar_match_do_usuario(
@@ -266,7 +266,7 @@ def confirmar_match(
 def remover_match(
     request: Request,
     match_id: int,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     user_id: str = Depends(get_current_user_id),
 ):
     resposta = open_finance_reconciliation_service.remover_match_do_usuario(
@@ -296,7 +296,7 @@ def _validar_webhook(x_pluggy_webhook_secret: str | None) -> None:
 async def handle_pluggy_webhook(
     request: Request,
     x_pluggy_webhook_secret: str | None = Header(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     """Grava o evento e só responde 200 depois do commit.
 

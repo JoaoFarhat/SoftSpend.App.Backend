@@ -32,6 +32,13 @@ def test_permissoes_apenas_leitura_do_conteudo():
     )
 
 
+def test_job_auditoria_tem_timeout_de_15_minutos():
+    inicio = _TEXTO.index("\n  auditoria:")
+    fim = _TEXTO.index("\n    steps:", inicio)
+    trecho = _TEXTO[inicio:fim]
+    assert re.search(r"^    timeout-minutes: 15\s*$", trecho, re.MULTILINE)
+
+
 def test_roda_no_python_312():
     assert 'python-version: "3.12"' in _TEXTO
 
@@ -45,3 +52,10 @@ def test_pip_audit_instalado_com_versao_fixa():
 
 def test_audita_o_requirements_do_servidor():
     assert "pip-audit -r Python/requirements.txt" in _TEXTO
+
+
+def test_excecao_temporaria_e_so_do_cve_do_imagemath():
+    assert _TEXTO.count("--ignore-vuln") == 1
+    assert "--ignore-vuln CVE-2026-137940" in _TEXTO
+    assert "ImageMath" in _TEXTO
+    assert "Pillow>=13.1" in _TEXTO
