@@ -20,7 +20,7 @@ barreira com prazo e um prazo para cada caso inteiro.
 Conferido em todo caso: nenhum 500 (o deadlock 1213 sairia como 500 pelo
 handler global) e as contas da viagem fecham — `gasto_total` igual à soma dos
 gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os gastos
-dele.
+dele, pela mesma conta do `scripts/conferir_saldos.py` (`_confere_contas`).
 """
 
 import importlib
@@ -38,6 +38,7 @@ from sqlalchemy import bindparam, create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from mysql_teste import mysql  # noqa: F401 (fixture)
+from scripts import conferir_saldos
 
 # Segundos que uma conexão da API espera por uma trava antes de desistir
 # (padrão do MySQL: 50). Esperar mais que isso já é defeito.
@@ -249,25 +250,37 @@ def _ao_mesmo_tempo(barreira: _Barreira, *pedidos):
 
 
 def _confere_contas(api: _Api, ciclo_id: int):
-    """`gasto_total` = soma dos gastos; `saldo` do dia = `diaria` - gastos dele."""
+    """`gasto_total` = soma dos gastos; `saldo` do dia = `diaria` - gastos dele.
+
+    A conta é a de `scripts/conferir_saldos.py` (a mesma que roda na EC2),
+    não uma cópia: o `conferir` olha o banco inteiro e aqui ficam só as
+    divergências desta viagem e dos dias dela. Devolve `gasto_total` e o
+    `saldo` de cada dia que sobrou, para os casos conferirem os valores.
+    """
     with api.engine.connect() as conexao:
-        diaria, gasto_total = conexao.execute(
-            text("SELECT diaria, gasto_total FROM ciclos WHERE id = :id"),
-            {"id": ciclo_id},
-        ).one()
-        dias = conexao.execute(
-            text(
-                "SELECT d.id, d.saldo, COALESCE(SUM(g.valor), 0) "
-                "FROM dias d LEFT JOIN gastos_dia g ON g.dia_id = d.id "
-                "WHERE d.ciclo_id = :id GROUP BY d.id, d.saldo"
-            ),
-            {"id": ciclo_id},
-        ).all()
-    soma = sum((Decimal(gastos) for _, _, gastos in dias), Decimal("0"))
-    assert Decimal(gasto_total) == soma
-    for dia_id, saldo, gastos in dias:
-        assert Decimal(saldo) == Decimal(diaria) - Decimal(gastos), f"dia {dia_id}"
-    return gasto_total, {dia_id: Decimal(saldo) for dia_id, saldo, _ in dias}
+        gasto_total = conexao.execute(
+            text("SELECT gasto_total FROM ciclos WHERE id = :id"), {"id": ciclo_id}
+        ).scalar_one()
+        saldos = {
+            dia_id: Decimal(saldo)
+            for dia_id, saldo in conexao.execute(
+                text("SELECT id, saldo FROM dias WHERE ciclo_id = :id ORDER BY id"),
+                {"id": ciclo_id},
+            )
+        }
+    sessao = sessionmaker(bind=api.engine)()
+    try:
+        resumo = conferir_saldos.conferir(sessao)
+    finally:
+        sessao.close()
+    divergencias = [
+        conferir_saldos._linha_divergencia(d)
+        for d in resumo.divergencias
+        if (d.tipo == "viagem" and d.id == ciclo_id)
+        or (d.tipo == "dia" and d.id in saldos)
+    ]
+    assert divergencias == []
+    return Decimal(gasto_total), saldos
 
 
 def _gastos(api: _Api, ciclo_id: int) -> list[tuple]:
@@ -697,3 +710,171 @@ def test_editar_gasto_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro
         assert gastos == [(gasto["id"], Decimal("30.00"))]
         assert gasto_total == Decimal("30.00")
         assert saldos[dia_a] == Decimal("70.00")
+
+
+# ------------------------------------------- dois pedidos no mesmo gasto
+#
+# Os casos abaixo passam pelo `gasto_service._travar_gasto` nos dois pedidos
+# (ou num deles e no `remover_dia` no outro): o gasto é lido sem trava, a
+# viagem é travada e o gasto relido com trava. Quem chega à trava depois
+# relê um gasto que o primeiro já mudou (de dia, de valor) ou apagou — o
+# caminho do "refaz uma vez, depois 409". Um erro ali deixa `saldo` ou
+# `gasto_total` errados para sempre, então a conferência é a do
+# `scripts/conferir_saldos.py` (ver `_confere_contas`).
+
+
+def _corpo_gasto(valor: str, dia_id: int | None = None) -> dict:
+    corpo = {"titulo": "Almoço", "valor": valor, "categoria": "ALIMENTACAO"}
+    if dia_id is not None:
+        corpo["dia_id"] = dia_id
+    return corpo
+
+
+def _gastos_por_id(api: _Api, ciclo_id: int) -> dict:
+    return {
+        gasto_id: (dia_id, valor)
+        for gasto_id, dia_id, _, valor in _gastos(api, ciclo_id)
+    }
+
+
+@pytest.mark.parametrize("primeiro", ["para_b", "para_c"])
+def test_dois_pedidos_movendo_o_mesmo_gasto(api, monkeypatch, primeiro):
+    """(8) Dois `PUT /gastos/{id}` movendo o mesmo gasto: um para B, outro para C.
+
+    O dono move de A para B (30,00 → 40,00) e o convidado de A para C
+    (30,00 → 25,00) — contas diferentes para fixar a ordem, uma rodada em
+    cada. Os dois leram o gasto em A; quem chega depois relê com trava, o
+    acha no dia do primeiro e refaz a volta uma vez (agora saindo do dia do
+    primeiro), gravando por cima: os dois 200 e o gasto no dia (e com o
+    valor) do último. Um 409 no segundo também é aceito — aí vale o
+    primeiro. Nos dois, cada dia desconta só o que tem.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono, dias=3)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b, dia_c = v["dias"]
+    cliente = api.como(dono)
+    movido = _gasto(cliente, dia_a, "30.00")
+    fica_a = _gasto(cliente, dia_a, "10.00")
+    fica_c = _gasto(cliente, dia_c, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "para_b" else convidado
+    )
+
+    para_b, para_c = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).put(
+            f"/gastos/{movido['id']}", json=_corpo_gasto("40.00", dia_b)
+        ),
+        lambda: api.como(convidado).put(
+            f"/gastos/{movido['id']}", json=_corpo_gasto("25.00", dia_c)
+        ),
+    )
+
+    if primeiro == "para_b":
+        primeira, segunda = para_b, para_c
+    else:
+        primeira, segunda = para_c, para_b
+    assert primeira.status_code == 200, primeira.text
+    assert segunda.status_code in (200, 409), segunda.text
+    vale = segunda if segunda.status_code == 200 else primeira
+    if vale is para_b:
+        dia_final, valor_final = dia_b, Decimal("40.00")
+    else:
+        dia_final, valor_final = dia_c, Decimal("25.00")
+    assert Decimal(str(vale.json()["valor"])) == valor_final
+
+    assert _gastos_por_id(api, v["ciclo"]) == {
+        movido["id"]: (dia_final, valor_final),
+        fica_a["id"]: (dia_a, Decimal("10.00")),
+        fica_c["id"]: (dia_c, Decimal("5.00")),
+    }
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("15.00") + valor_final
+    assert saldos[dia_a] == Decimal("90.00")
+
+
+@pytest.mark.parametrize("primeiro", ["editar", "apagar"])
+def test_editar_o_valor_enquanto_o_gasto_e_apagado(api, monkeypatch, primeiro):
+    """(9) `PUT /gastos/{id}` (30,00 → 45,00) junto com `DELETE /gastos/{id}`.
+
+    O convidado edita e o dono apaga (contas diferentes para fixar a ordem,
+    uma rodada em cada). Com o PUT primeiro, o DELETE relê o gasto com trava
+    e devolve ao dia e à viagem o valor novo (45,00), não o da foto antiga
+    (30,00); com o DELETE primeiro, o PUT não acha o gasto e recebe 404.
+    Nos dois o gasto some e as contas fecham.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    gasto = _gasto(api.como(dono), dia_a, "30.00")
+    fica_a = _gasto(api.como(dono), dia_a, "10.00")
+    fica_b = _gasto(api.como(dono), dia_b, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=convidado if primeiro == "editar" else dono
+    )
+
+    editar, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).put(
+            f"/gastos/{gasto['id']}", json=_corpo_gasto("45.00")
+        ),
+        lambda: api.como(dono).delete(f"/gastos/{gasto['id']}"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    if primeiro == "editar":
+        assert editar.status_code == 200, editar.text
+        assert Decimal(str(editar.json()["valor"])) == Decimal("45.00")
+    else:
+        assert editar.status_code == 404, editar.text
+    assert _gastos_por_id(api, v["ciclo"]) == {
+        fica_a["id"]: (dia_a, Decimal("10.00")),
+        fica_b["id"]: (dia_b, Decimal("5.00")),
+    }
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("15.00")
+    assert saldos == {dia_a: Decimal("90.00"), dia_b: Decimal("95.00")}
+
+
+@pytest.mark.parametrize("primeiro", ["gasto", "dia"])
+def test_apagar_o_gasto_enquanto_o_dia_dele_e_apagado(api, monkeypatch, primeiro):
+    """(10) `DELETE /gastos/{id}` junto com `DELETE /dias/{dia do gasto}`.
+
+    O convidado apaga o gasto e o dono apaga o dia (só o dono apaga dia;
+    contas diferentes fixam a ordem, uma rodada em cada). Com o gasto
+    primeiro, o `remover_dia` lê com trava os gastos que sobraram e desconta
+    só eles (o apagado já foi devolvido); com o dia primeiro, o DELETE do
+    gasto não acha mais o gasto e recebe 404. Nos dois o valor sai da
+    viagem uma vez só.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    gasto = _gasto(api.como(dono), dia_a, "30.00")
+    _gasto(api.como(dono), dia_a, "10.00")
+    fica_b = _gasto(api.como(dono), dia_b, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=convidado if primeiro == "gasto" else dono
+    )
+
+    apagar_gasto, apagar_dia = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).delete(f"/gastos/{gasto['id']}"),
+        lambda: api.como(dono).delete(f"/dias/{dia_a}"),
+    )
+
+    assert apagar_dia.status_code == 204, apagar_dia.text
+    if primeiro == "gasto":
+        assert apagar_gasto.status_code == 204, apagar_gasto.text
+    else:
+        assert apagar_gasto.status_code == 404, apagar_gasto.text
+    assert _gastos_por_id(api, v["ciclo"]) == {fica_b["id"]: (dia_b, Decimal("5.00"))}
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("5.00")
+    assert saldos == {dia_b: Decimal("95.00")}
