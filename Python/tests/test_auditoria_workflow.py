@@ -32,6 +32,13 @@ def test_permissoes_apenas_leitura_do_conteudo():
     )
 
 
+def test_job_auditoria_tem_timeout_de_15_minutos():
+    inicio = _TEXTO.index("\n  auditoria:")
+    fim = _TEXTO.index("\n    steps:", inicio)
+    trecho = _TEXTO[inicio:fim]
+    assert re.search(r"^    timeout-minutes: 15\s*$", trecho, re.MULTILINE)
+
+
 def test_roda_no_python_312():
     assert 'python-version: "3.12"' in _TEXTO
 
