@@ -188,6 +188,28 @@ def _enviar(client, ciclo_id, email_destino=DESTINO, formato="pdf", **extra):
     return client.post(f"/ciclos/{ciclo_id}/export/email", json=corpo)
 
 
+def _gravar_uso(ambiente, escopo: str, n: int) -> None:
+    import models
+
+    hoje = datetime.now(timezone.utc).date()
+    linha = ambiente.session.query(models.UsoEmail).filter_by(escopo=escopo, dia=hoje).first()
+    if linha:
+        linha.n = n
+    else:
+        ambiente.session.add(models.UsoEmail(escopo=escopo, dia=hoje, n=n))
+    ambiente.session.commit()
+
+
+def _proibir_geracao_de_anexo(monkeypatch) -> None:
+    from services import export_service
+
+    def proibida(*args, **kwargs):
+        raise AssertionError("o anexo não deveria ser montado")
+
+    monkeypatch.setattr(export_service, "gerar_pdf", proibida)
+    monkeypatch.setattr(export_service, "gerar_csv", proibida)
+
+
 def _anexos(mensagem):
     return [parte for parte in mensagem.iter_attachments()]
 
@@ -378,6 +400,69 @@ def test_campo_extra_e_formato_zip_dao_422(ambiente):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("formato", ["pdf", "csv"])
+def test_conta_no_teto_da_429_antes_de_montar_o_anexo(ambiente, monkeypatch, formato):
+    _proibir_geracao_de_anexo(monkeypatch)
+    ciclo_id = ambiente.viagem()
+    _gravar_uso(ambiente, USER_A, 5)
+
+    resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato=formato)
+
+    assert resposta.status_code == 429
+    assert resposta.json()["error"] == "daily_email_limit"
+    assert ambiente.ses.chamadas == 0
+    assert ambiente.uso(USER_A) == 5
+    assert ambiente.uso("geral") == 0
+
+
+@pytest.mark.parametrize("formato", ["pdf", "csv"])
+def test_geral_no_teto_da_429_antes_de_montar_o_anexo(ambiente, monkeypatch, formato):
+    monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_GERAL", "1")
+    _proibir_geracao_de_anexo(monkeypatch)
+    ciclo_id = ambiente.viagem()
+    _gravar_uso(ambiente, "geral", 1)
+
+    resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato=formato)
+
+    assert resposta.status_code == 429
+    assert resposta.json()["error"] == "global_email_limit"
+    assert ambiente.ses.chamadas == 0
+    assert ambiente.uso(USER_A) == 0
+    assert ambiente.uso("geral") == 1
+
+
+def test_envio_normal_continua_reservando_as_duas_vagas(ambiente, monkeypatch):
+    from services import export_service
+
+    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo: b"csv")
+    ciclo_id = ambiente.viagem()
+
+    resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato="csv")
+
+    assert resposta.status_code == 204, resposta.text
+    assert ambiente.ses.chamadas == 1
+    assert ambiente.uso(USER_A) == 1
+    assert ambiente.uso("geral") == 1
+
+
+def test_teto_zero_ignora_contador_antigo_e_nao_reserva(ambiente, monkeypatch):
+    from services import export_service
+
+    monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_DIARIO", "0")
+    monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_GERAL", "0")
+    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo: b"csv")
+    ciclo_id = ambiente.viagem()
+    _gravar_uso(ambiente, USER_A, 99)
+    _gravar_uso(ambiente, "geral", 99)
+
+    resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato="csv")
+
+    assert resposta.status_code == 204, resposta.text
+    assert ambiente.ses.chamadas == 1
+    assert ambiente.uso(USER_A) == 99
+    assert ambiente.uso("geral") == 99
+
+
 def test_sexto_envio_do_dia_da_429_e_falha_do_ses_devolve_a_vaga(ambiente):
     ciclo_id = ambiente.viagem()
     client = ambiente.como(USER_A)
@@ -484,6 +569,7 @@ def test_anexo_acima_de_10_mb_da_413_sem_chamar_o_ses(ambiente, monkeypatch):
     assert resposta.json()["error"] == "anexo_grande_demais"
     assert ambiente.ses.chamadas == 0
     assert ambiente.uso(USER_A) == 0
+    assert ambiente.uso("geral") == 0
 
 
 def test_anexo_de_exatamente_10_mb_passa(ambiente, monkeypatch):

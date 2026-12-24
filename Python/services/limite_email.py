@@ -60,6 +60,15 @@ _LEITURA_MYSQL = text(
     """
 ).bindparams(*_PARAMETROS[:2])
 
+_CONSULTA_SQL = text(
+    """
+    SELECT n
+    FROM uso_email
+    WHERE escopo = :escopo
+      AND dia = :dia
+    """
+).bindparams(*_PARAMETROS[:2])
+
 # SQLite/PostgreSQL: o teto no WHERE do conflito; `rowcount` 0 é recusa.
 _RESERVA_ON_CONFLICT = text(
     """
@@ -110,6 +119,17 @@ def _reservar(db: Session, dialeto: str, escopo: str, dia: date, teto: int) -> b
     if dialeto in {"sqlite", "postgresql"}:
         return db.execute(_RESERVA_ON_CONFLICT, parametros).rowcount > 0
     raise RuntimeError(f"Teto de e-mail sem upsert para o banco {dialeto!r}")
+
+
+def conferir_vaga(db: Session, user_id: str, hoje: date | None = None) -> None:
+    """Recusa cedo quem já está no teto; a reserva de verdade é o `contar`."""
+    dia = hoje or _hoje()
+    for escopo, teto, erro in _escopos(user_id):
+        if teto <= 0:
+            continue
+        n = db.execute(_CONSULTA_SQL, {"escopo": escopo, "dia": dia}).scalar()
+        if n is not None and n >= teto:
+            raise HTTPException(status_code=429, detail=erro)
 
 
 def contar(db: Session, user_id: str, hoje: date | None = None) -> date:

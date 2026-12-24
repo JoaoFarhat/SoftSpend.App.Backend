@@ -183,9 +183,13 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
 - `services/limite_email.py` (molde do `limite_ia.py`, tabela `uso_email`):
   `EMAIL_RELATORIO_LIMITE_DIARIO` (5, por conta) e
   `EMAIL_RELATORIO_LIMITE_GERAL` (200, servidor), `0` desliga; `429
-  daily_email_limit` / `global_email_limit`. Conta travada antes do
-  `geral`; recusa do `geral` desfaz as duas. Excluir a conta apaga as
-  linhas dela (`auth_repository.excluir_usuario_por_id`).
+  daily_email_limit` / `global_email_limit`. Depois de achar a viagem e a
+  conta e antes de montar o anexo, `conferir_vaga` lê o `n` de hoje dos dois
+  escopos com SELECT simples — sem trava, sem `commit`/`rollback`, teto `0`
+  ignorado — e recusa quando `n >= teto`. Essa conferência não reserva: o
+  `contar` segue depois do anexo pronto como a reserva de verdade, com a
+  conta travada antes do `geral` e a recusa do `geral` desfazendo as duas.
+  Excluir a conta apaga as linhas dela (`auth_repository.excluir_usuario_por_id`).
 - `EMAIL_RELATORIO_ENABLED` (lida a cada pedido, só `true`) mais
   `EMAIL_REMETENTE`: senão `503 email_unavailable`. `GET /api/features`
   devolve `email_relatorio` com o mesmo valor.
