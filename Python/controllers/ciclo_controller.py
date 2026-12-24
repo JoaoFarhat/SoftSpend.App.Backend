@@ -192,6 +192,8 @@ def enviar_relatorio_por_email(
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario nao encontrado")
 
+    limite_email.conferir_vaga(db, user_id)
+
     if corpo.formato == "csv":
         anexo = export_service.gerar_csv(ciclo)
         tipo = "text/csv"

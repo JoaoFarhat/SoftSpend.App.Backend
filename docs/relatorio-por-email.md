@@ -57,8 +57,14 @@ mesmas do export). Corpo:
 7. **Teto por conta e geral** (`services/limite_email.py`, tabela
    `uso_email`, no molde do `limite_ia.py`): 5 por conta e 200 no servidor
    por dia UTC (`EMAIL_RELATORIO_LIMITE_DIARIO`, `EMAIL_RELATORIO_LIMITE_GERAL`;
-   `0` desliga). A reserva é um upsert atômico com commit imediato; a conta é
-   travada antes do `geral`, e se o `geral` recusa o rollback desfaz as duas.
+   `0` desliga). Antes de montar o anexo, `conferir_vaga` faz só um SELECT
+   simples do `n` de hoje da conta e do `geral` — sem trava, sem
+   `commit`/`rollback` e ignorando o escopo com teto `0` — e já responde o
+   429 quando `n >= teto`. Essa leitura não reserva vaga: dois pedidos ao
+   mesmo tempo podem passar por ela. Depois do anexo pronto e dentro do
+   tamanho, `contar` continua sendo a reserva de verdade: um upsert atômico
+   com commit imediato; a conta é travada antes do `geral`, e se o `geral`
+   recusa o rollback desfaz as duas.
 8. **Falha do SES devolve a vaga.** `email_service.enviar_relatorio` **lança**
    `FalhaEnvioEmail` (o código de senha continua engolindo o erro, porque
    roda em background); a rota chama `limite_email.devolver` e responde 503.
@@ -113,5 +119,7 @@ tabela).
 `Python/tests/test_export_email.py`, com o SES trocado por `_SESFalso` e o
 bucket por `_S3Falso`: anexo igual ao do export (CSV byte a byte; PDF abre no
 pdfium e não tem `/URI`), destinatário, `Reply-To` e assunto, nome e título
-com quebra de linha e `<b>`, 404, 403, 422, os dois 429, devolução da vaga,
-503 do SES, 413, chave desligada, `/api/features` e o log sem o destinatário.
+com quebra de linha e `<b>`, 404, 403, 422, os dois 429 sem montar o anexo,
+reserva no caminho normal, teto `0` mesmo com contador antigo, devolução da
+vaga, 503 do SES, 413 sem gastar vaga, chave desligada, `/api/features` e o
+log sem o destinatário.
