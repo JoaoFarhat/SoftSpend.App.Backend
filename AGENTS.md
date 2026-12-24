@@ -296,7 +296,11 @@ conciliação: regra 9; convite e participantes: regras 5 a 8, §8).
   (404) e `exigir_dono` (404, ou 403 `"Só quem criou a viagem pode fazer
   isso"` para o convidado). `condicao_acesso` é a mesma regra em SQL, usada
   pelo `ciclo_repository.get_user_ciclo_by_id` — quem não tem acesso não
-  acha nem trava a viagem. Rota nova de viagem, dia, gasto ou comprovante
+  acha nem trava a viagem. Com `para_atualizar`, depois da trava da viagem,
+  quem não é o dono tem a participação relida com `FOR UPDATE`
+  (`participante_repository.participa(..., para_atualizar=True)`; o `EXISTS`
+  lê a foto do REPEATABLE READ): convidado removido enquanto esperava a trava
+  recebe 404 e não grava nada. Rota nova de viagem, dia, gasto ou comprovante
   passa por ela (o `test_lista_cobre_todas_as_rotas` cobra).
 - Convidado: lê viagem e dias, cria/edita/move/apaga qualquer gasto, anexa
   e tira nota, exporta. Só o dono: `PUT`/`DELETE /ciclos/{id}`, criar dias

@@ -588,3 +588,112 @@ def test_editar_a_viagem_enquanto_um_gasto_e_lancado(api, monkeypatch, primeiro)
     gasto_total, saldos = _confere_contas(api, v["ciclo"])
     assert gasto_total == Decimal("30.00")
     assert saldos == {dia_a: Decimal("120.00"), dia_b: Decimal("150.00")}
+
+
+def _participantes(api: _Api, ciclo_id: int) -> list[str]:
+    with api.engine.connect() as conexao:
+        return conexao.execute(
+            text("SELECT user_id FROM ciclo_participantes WHERE ciclo_id = :id"),
+            {"id": ciclo_id},
+        ).scalars().all()
+
+
+@pytest.mark.parametrize("primeiro", ["remover", "lancar"])
+def test_lancar_gasto_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro):
+    """(6) `POST /dias/{id}/gastos` do convidado junto com a remoção dele.
+
+    O dono remove o convidado (`DELETE /ciclos/{id}/participantes/{user_id}`)
+    enquanto ele lança. Se a remoção pega a viagem primeiro, o convidado
+    recebe 404 e nada é gravado; se o lançamento, o gasto fica (regra 10) e
+    a remoção passa.
+
+    A participação da trava (`condicao_acesso`) é um `EXISTS`: o `FOR UPDATE`
+    de fora não vale para ele, que lê a foto do REPEATABLE READ — de antes da
+    remoção. Sem a releitura com trava em `get_user_ciclo_by_id`, o gasto
+    entrava depois da remoção.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, _ = v["dias"]
+    _gasto(api.como(dono), dia_a, "10.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "remover" else convidado
+    )
+
+    lancar, remover = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post(
+            f"/dias/{dia_a}/gastos",
+            json={
+                "client_id": f"gasto-{uuid.uuid4().hex[:12]}",
+                "titulo": "Táxi",
+                "valor": "20.00",
+                "categoria": "TRANSPORTE",
+            },
+        ),
+        lambda: api.como(dono).delete(
+            f"/ciclos/{v['ciclo']}/participantes/{convidado}"
+        ),
+    )
+
+    assert remover.status_code == 204, remover.text
+    assert _participantes(api, v["ciclo"]) == []
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    valores = [valor for _, _, _, valor in _gastos(api, v["ciclo"])]
+    if primeiro == "lancar":
+        assert lancar.status_code == 200, lancar.text
+        assert valores == [Decimal("10.00"), Decimal("20.00")]
+        assert gasto_total == Decimal("30.00")
+        assert saldos[dia_a] == Decimal("70.00")
+    else:
+        assert lancar.status_code == 404, lancar.text
+        assert valores == [Decimal("10.00")]
+        assert gasto_total == Decimal("10.00")
+        assert saldos[dia_a] == Decimal("90.00")
+
+
+@pytest.mark.parametrize("primeiro", ["remover", "editar"])
+def test_editar_gasto_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro):
+    """(7) `PUT /gastos/{id}` do convidado junto com a remoção dele.
+
+    Mesmo caso do (6) na edição (30,00 → 45,00): remoção primeiro, 404 e o
+    gasto continua como estava; edição primeiro, a edição fica e a remoção
+    passa.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, _ = v["dias"]
+    gasto = _gasto(api.como(convidado), dia_a, "30.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "remover" else convidado
+    )
+
+    editar, remover = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).put(
+            f"/gastos/{gasto['id']}",
+            json={"titulo": "Almoço", "valor": "45.00", "categoria": "ALIMENTACAO"},
+        ),
+        lambda: api.como(dono).delete(
+            f"/ciclos/{v['ciclo']}/participantes/{convidado}"
+        ),
+    )
+
+    assert remover.status_code == 204, remover.text
+    assert _participantes(api, v["ciclo"]) == []
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    gastos = [(gasto_id, valor) for gasto_id, _, _, valor in _gastos(api, v["ciclo"])]
+    if primeiro == "editar":
+        assert editar.status_code == 200, editar.text
+        assert gastos == [(gasto["id"], Decimal("45.00"))]
+        assert gasto_total == Decimal("45.00")
+        assert saldos[dia_a] == Decimal("55.00")
+    else:
+        assert editar.status_code == 404, editar.text
+        assert gastos == [(gasto["id"], Decimal("30.00"))]
+        assert gasto_total == Decimal("30.00")
+        assert saldos[dia_a] == Decimal("70.00")
