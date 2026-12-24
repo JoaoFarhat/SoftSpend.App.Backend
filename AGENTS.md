@@ -973,8 +973,13 @@ Para evitar criação duplicada quando o app não recebe a resposta do `POST` (e
   (`gasto_repository.listar_por_dias_para_atualizar`), e a cascata do ORM
   recebe só essas listas (`ciclo_repository.delete_ciclo`): um gasto lançado
   logo antes da trava do ciclo sai junto, em vez de sobrar e o MySQL recusar
-  apagar o dia (500). Nada de `passive_deletes`: a FK `gastos_dia.dia_id` não
-  tem `ON DELETE CASCADE` e a limpeza dos comprovantes depende do
+  apagar o dia (500). `DELETE /auth/conta`
+  (`auth_repository.excluir_usuario_por_id`) trava todas as viagens próprias
+  por id crescente e depois os dias e os gastos de cada uma, como o
+  `DELETE /ciclos/{id}`, e entrega essas listas à cascata
+  (`ciclo_repository.entregar_a_cascata`). Nada de `passive_deletes`: a FK
+  `gastos_dia.dia_id` não tem `ON DELETE CASCADE` e a limpeza dos
+  comprovantes depende do
   `after_delete` do ORM. Testes em `tests/test_remover_dia_corrida.py`
   (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql.py` (job
   `migrations-mysql`; dois pedidos reais em duas threads, fixture comum em
