@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 import models
+from repositories import ciclo_repository, dia_repository, gasto_repository
 
 
 def buscar_por_email(db: Session, email: str) -> models.User | None:
@@ -33,10 +35,58 @@ def criar_usuario(db: Session, usuario: models.User) -> models.User:
     return usuario
 
 
+def _travar_viagens_do_dono(db: Session, user_id: str) -> list[models.Ciclo]:
+    """Trava as viagens próprias da conta, em ordem crescente de id.
+
+    Cada uma passa pela mesma trava do `DELETE /ciclos/{id}`. No fim, uma
+    leitura com trava confere se entrou viagem nova depois da foto do
+    REPEATABLE READ (ela também precisa sair, senão a FK `ciclos.id_usuario`
+    recusa apagar a conta); se entrou, trava e confere de novo.
+    """
+    travadas: dict[int, models.Ciclo] = {}
+    ids = ciclo_repository.listar_ids_do_dono(db, user_id)
+    while True:
+        for ciclo_id in ids:
+            if ciclo_id in travadas:
+                continue
+            ciclo = ciclo_repository.get_user_ciclo_by_id(
+                db, ciclo_id, user_id, para_atualizar=True, carregar_viagem=False
+            )
+            # Sumiu no meio (outro pedido apagou a viagem): nada a levar.
+            if ciclo is not None and ciclo.id_usuario == user_id:
+                travadas[ciclo_id] = ciclo
+        ids = ciclo_repository.listar_ids_do_dono(db, user_id, para_atualizar=True)
+        if all(ciclo_id in travadas for ciclo_id in ids):
+            return [travadas[ciclo_id] for ciclo_id in ids]
+
+
 def excluir_usuario_por_id(db: Session, user_id: str) -> None:
+    """Apaga a conta com as mesmas travas de apagar a viagem.
+
+    A cascata do ORM (`User.ciclos` → `Ciclo.dias` → `Dia.gastos`) leria
+    viagens, dias e gastos da foto do REPEATABLE READ, sem trava: um gasto
+    que um convidado lançou logo antes sobraria e o MySQL recusaria apagar o
+    dia (FK `gastos_dia.dia_id` sem `ON DELETE CASCADE`, 500). Por isso cada
+    viagem é travada (ciclo → dias por id crescente → gastos), e a cascata
+    recebe exatamente as listas lidas com trava (`ciclo_repository.
+    entregar_a_cascata`). Os gastos seguem saindo um a um pelo ORM: notas
+    (`comprovante_cleanup`) e vínculo com a fatura juntos. Participantes,
+    convites e o `criado_por` dos gastos lançados em viagens de outros saem
+    pela FK do banco.
+    """
     usuario = buscar_por_id(db, user_id)
     if not usuario:
         raise ValueError("Usuario nao encontrado")
+    # Todas as viagens antes de qualquer dia: a ordem ciclo → dia → gasto do
+    # resto do servidor vale também entre viagens.
+    viagens = _travar_viagens_do_dono(db, user_id)
+    for ciclo in viagens:
+        dias = dia_repository.listar_por_ciclo_para_atualizar(db, ciclo.id)
+        gastos = gasto_repository.listar_por_dias_para_atualizar(
+            db, [dia.id for dia in dias]
+        )
+        ciclo_repository.entregar_a_cascata(ciclo, dias, gastos)
+    set_committed_value(usuario, "ciclos", viagens)
     # `uso_email` não tem FK para `users` (a linha `geral` não é de ninguém),
     # então o cascade não alcança: as linhas da conta saem aqui.
     db.query(models.UsoEmail).filter(models.UsoEmail.escopo == user_id).delete(

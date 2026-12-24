@@ -179,10 +179,36 @@ def delete_ciclo(db: Session, ciclo: models.Ciclo, dias: list, gastos: list):
     CASCADE`, 500). Os gastos saem um a um pelo ORM (comprovantes e vínculo
     com a fatura juntos); participantes e convites pela cascata do banco.
     """
+    entregar_a_cascata(ciclo, dias, gastos)
+    db.delete(ciclo)
+
+
+def entregar_a_cascata(ciclo: models.Ciclo, dias: list, gastos: list) -> None:
+    """Faz a cascata do ORM apagar exatamente os `dias` e `gastos` dados.
+
+    Usado por `delete_ciclo` e por `auth_repository.excluir_usuario_por_id`
+    (apagar a conta leva as viagens pela cascata de `User.ciclos`).
+    """
     por_dia: dict[int, list] = {dia.id: [] for dia in dias}
     for gasto in gastos:
         por_dia[gasto.dia_id].append(gasto)
     set_committed_value(ciclo, "dias", list(dias))
     for dia in dias:
         set_committed_value(dia, "gastos", por_dia[dia.id])
-    db.delete(ciclo)
+
+
+def listar_ids_do_dono(db: Session, user_id: str, para_atualizar: bool = False) -> list[int]:
+    """Ids das viagens próprias (não as compartilhadas), em ordem crescente.
+
+    Com `para_atualizar`, a leitura trava as linhas e o intervalo do índice:
+    vê uma viagem gravada depois da foto do REPEATABLE READ e impede outra de
+    entrar até o commit.
+    """
+    query = (
+        db.query(models.Ciclo.id)
+        .filter(models.Ciclo.id_usuario == user_id)
+        .order_by(models.Ciclo.id)
+    )
+    if para_atualizar:
+        query = query.with_for_update()
+    return [ciclo_id for (ciclo_id,) in query.all()]

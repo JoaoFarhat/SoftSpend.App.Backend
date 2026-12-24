@@ -343,3 +343,110 @@ def test_excluir_conta_apaga_fatura_importada_e_vinculos(ambiente):
     assert session.query(models.Gasto).count() == 1
     match_b = session.query(models.ExpenseTransactionMatch).one()
     assert match_b.gasto_id == session.query(models.Gasto).one().id
+
+
+def test_excluir_conta_com_duas_viagens_notas_e_fatura(ambiente, monkeypatch):
+    """A conta sai inteira pelas travas de apagar a viagem (`auth_repository`).
+
+    A tem duas viagens, gastos com nota e um gasto vinculado à fatura, e é
+    convidada numa viagem de B, onde lançou um gasto. Depois do `DELETE
+    /auth/conta`: nada de A sobra, as keys das notas vão para a limpeza do
+    bucket depois do commit, e o gasto que A lançou na viagem de B fica, com
+    `criado_por` vazio.
+    """
+    import models
+    from services import storage_service
+
+    removidas: list[set] = []
+    monkeypatch.setattr(
+        storage_service, "remover_comprovantes", lambda keys: removidas.append(set(keys))
+    )
+    session = ambiente.session
+    assert session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+
+    # Viagem 1 de A (pelo helper): gasto SUPERMERCADO, que casa com a fatura.
+    ciclo1, dia1, gasto1 = _plantar_usuario(session, USER_A, "SUPERMERCADO", "100.00")
+    gasto1.comprovante_key = f"comprovantes/{USER_A}/1.jpg"
+    segundo_dia = models.Dia(
+        ciclo_id=ciclo1.id, data=_dt(INICIO + timedelta(days=1)), saldo=Decimal("100.00")
+    )
+    session.add(segundo_dia)
+    session.flush()
+    session.add(
+        models.Gasto(
+            dia_id=segundo_dia.id, titulo="MUSEU", valor=Decimal("15.00"),
+            categoria="OUTROS",
+        )
+    )
+    # Viagem 2 de A: dois gastos, um com nota.
+    ciclo2 = models.Ciclo(id_usuario=USER_A, titulo="Outra viagem")
+    session.add(ciclo2)
+    session.flush()
+    dia2 = models.Dia(
+        ciclo_id=ciclo2.id, data=_dt(INICIO + timedelta(days=20)), saldo=Decimal("80.00")
+    )
+    session.add(dia2)
+    session.flush()
+    session.add_all(
+        [
+            models.Gasto(
+                dia_id=dia2.id, titulo="HOTEL", valor=Decimal("300.00"),
+                categoria="LAZER", comprovante_key=f"comprovantes/{USER_A}/2.pdf",
+            ),
+            models.Gasto(
+                dia_id=dia2.id, titulo="CAFE", valor=Decimal("8.00"),
+                categoria="ALIMENTACAO",
+            ),
+        ]
+    )
+    # Viagem de B com A convidada; A lançou um gasto nela.
+    ciclo_b, dia_b, gasto_b = _plantar_usuario(session, USER_B, "PADARIA", "40.00")
+    session.add(
+        models.CicloParticipante(
+            ciclo_id=ciclo_b.id, user_id=USER_A, entrou_em=datetime(2026, 12, 1)
+        )
+    )
+    gasto_de_a_em_b = models.Gasto(
+        dia_id=dia_b.id, titulo="TAXI", valor=Decimal("25.00"),
+        categoria="TRANSPORTE", criado_por=USER_A,
+    )
+    session.add(gasto_de_a_em_b)
+    session.commit()
+
+    detalhe = _gravar(
+        ambiente.como(USER_A),
+        _ler(
+            ambiente.como(USER_A),
+            _ofx([("DEBIT", _data(INICIO), "-100.00", "SUPERMERCADO")]),
+        ),
+    )
+    assert detalhe["transacoes"][0]["open_finance_match"]["status"] == "AUTO_MATCHED"
+    ciclos_a = [ciclo1.id, ciclo2.id]
+    dias_a = [dia1.id, segundo_dia.id, dia2.id]
+    assert session.query(models.Gasto).filter(models.Gasto.dia_id.in_(dias_a)).count() == 4
+    removidas.clear()
+
+    resposta = ambiente.como(USER_A).delete("/auth/conta")
+    assert resposta.status_code == 204, resposta.text
+    session.commit()
+
+    assert session.get(models.User, USER_A) is None
+    assert session.query(models.Ciclo).filter(models.Ciclo.id.in_(ciclos_a)).count() == 0
+    assert session.query(models.Dia).filter(models.Dia.id.in_(dias_a)).count() == 0
+    assert session.query(models.Gasto).filter(models.Gasto.dia_id.in_(dias_a)).count() == 0
+    assert session.query(models.CreditCardTransaction).filter_by(user_id=USER_A).count() == 0
+    assert session.query(models.ExpenseTransactionMatch).count() == 0
+    assert session.query(models.CicloParticipante).count() == 0
+    # As duas notas de A vão para o bucket numa chamada só, depois do commit.
+    assert removidas == [
+        {f"comprovantes/{USER_A}/1.jpg", f"comprovantes/{USER_A}/2.pdf"}
+    ]
+
+    # A viagem de B continua inteira; o gasto que A lançou fica sem autor.
+    session.expire_all()
+    assert session.get(models.Ciclo, ciclo_b.id) is not None
+    restantes = {
+        g.titulo: g.criado_por
+        for g in session.query(models.Gasto).filter(models.Gasto.dia_id == dia_b.id)
+    }
+    assert restantes == {"PADARIA": None, "TAXI": None}
