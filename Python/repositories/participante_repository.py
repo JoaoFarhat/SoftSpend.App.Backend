@@ -52,13 +52,18 @@ def listar_por_ciclos(db: Session, ciclos: list[models.Ciclo]) -> dict[int, list
     return resultado
 
 
-def participa(db: Session, ciclo_id: int, user_id: str) -> bool:
-    return (
-        db.query(models.CicloParticipante.id)
-        .filter_by(ciclo_id=ciclo_id, user_id=user_id)
-        .first()
-        is not None
+def participa(
+    db: Session, ciclo_id: int, user_id: str, para_atualizar: bool = False
+) -> bool:
+    # `para_atualizar` (SELECT ... FOR UPDATE) lê o banco de agora, não a foto
+    # do REPEATABLE READ: vê a remoção que outro pedido acabou de gravar. Só
+    # com a viagem já travada (ordem viagem → participante, a de `remover`).
+    query = db.query(models.CicloParticipante.id).filter_by(
+        ciclo_id=ciclo_id, user_id=user_id
     )
+    if para_atualizar:
+        query = query.with_for_update()
+    return query.first() is not None
 
 
 def contar_convidados(db: Session, ciclo_id: int) -> int:

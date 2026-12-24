@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 import models
 from dtos.tipos import MOEDA_PADRAO
+from repositories import participante_repository
 from services import acesso_ciclo
 
 
@@ -99,9 +100,23 @@ def get_user_ciclo_by_id(
     query = query.filter(
         models.Ciclo.id == ciclo_id, acesso_ciclo.condicao_acesso(user_id)
     )
-    if para_atualizar:
-        query = query.with_for_update()
-    return query.first()
+    if not para_atualizar:
+        return query.first()
+    ciclo = query.with_for_update().first()
+    # O `FOR UPDATE` daqui não vale para o `EXISTS` de `condicao_acesso`, que
+    # no MySQL lê a foto do REPEATABLE READ (tirada antes da trava, pelo
+    # `acesso_ciclo.papel`): um convidado removido enquanto este pedido
+    # esperava a trava ainda pareceria participante. Com a viagem travada,
+    # quem não é o dono tem a participação relida com trava; removido: `None`.
+    if (
+        ciclo is not None
+        and ciclo.id_usuario != user_id
+        and not participante_repository.participa(
+            db, ciclo_id, user_id, para_atualizar=True
+        )
+    ):
+        return None
+    return ciclo
 
 
 def travar_ciclo_por_id(db: Session, ciclo_id: int):
