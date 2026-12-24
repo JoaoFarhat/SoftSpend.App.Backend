@@ -67,15 +67,17 @@ def _resposta_limite_login(request: Request, retry_after: int):
 @router.post("/login", response_model=AuthResponse)
 @limiter.limit("5/minute", key_func=get_real_ip)
 def login(request: Request, dados: LoginRequest, db: Session = Depends(get_db, scope="function")):
-    espera = limite_login.espera_bloqueio(dados.email)
+    espera = limite_login.reservar_tentativa(dados.email)
     if espera is not None:
         return _resposta_limite_login(request, espera)
 
     try:
         usuario, access_token, refresh_token = auth_service.login(db, dados)
     except ValueError as e:
-        limite_login.registrar_erro(dados.email)
         raise HTTPException(status_code=401, detail=str(e))
+    except Exception:
+        limite_login.desfazer_tentativa(dados.email)
+        raise
 
     limite_login.zerar(dados.email)
     return _montar_auth_response(usuario, access_token, refresh_token)
