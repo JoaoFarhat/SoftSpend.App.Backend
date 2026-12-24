@@ -1044,6 +1044,61 @@ def test_dono_apaga_a_viagem_e_os_participantes_vao_junto(ambiente, compartilhad
     assert ambiente.como(CONVIDADO).get(f"/ciclos/{v['ciclo']}").status_code == 404
 
 
+def _foto_antiga_da_participacao(monkeypatch):
+    """Imita o MySQL quando a remoção entra enquanto o pedido espera a trava.
+
+    No REPEATABLE READ, o `papel` (sem trava) e o `EXISTS` de
+    `condicao_acesso` (o `FOR UPDATE` de fora não vale para ele) leem a foto
+    de antes da remoção: o convidado ainda parece participante. Só a
+    releitura com trava (`participante_repository.participa(...,
+    para_atualizar=True)`) vê o banco de agora. O caso real, com dois
+    pedidos, está em `test_travas_mysql.py`.
+    """
+    import models
+    from services import acesso_ciclo
+
+    monkeypatch.setattr(
+        acesso_ciclo,
+        "papel",
+        lambda db, ciclo_id, user_id: (
+            acesso_ciclo.DONO if user_id == DONO else acesso_ciclo.CONVIDADO
+        ),
+    )
+    monkeypatch.setattr(
+        acesso_ciclo, "condicao_acesso", lambda user_id: models.Ciclo.id.isnot(None)
+    )
+
+
+def test_convidado_removido_antes_da_trava_nao_lanca_nem_edita(
+    ambiente, compartilhada, monkeypatch
+):
+    v = compartilhada
+    convidado = ambiente.como(CONVIDADO)
+    gasto = convidado.post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("g-convidado", "10.00")
+    ).json()
+    antes = _totais(ambiente, v)
+    _sair(ambiente, v["ciclo"])
+    _foto_antiga_da_participacao(monkeypatch)
+
+    lancar = convidado.post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("g-depois", "20.00")
+    )
+    editar = convidado.put(
+        f"/gastos/{gasto['id']}", json=_gasto_payload("g-convidado", "45.00")
+    )
+
+    assert lancar.status_code == 404, lancar.text
+    assert editar.status_code == 404, editar.text
+    assert _totais(ambiente, v) == antes
+    assert _gasto_no_banco(ambiente, gasto["id"]).valor == Decimal("10.00")
+    # O dono segue sem a releitura (não é participante) e lança normalmente.
+    dono = ambiente.como(DONO).post(
+        f"/dias/{v['d1']}/gastos", json=_gasto_payload("g-dono", "5.00")
+    )
+    assert dono.status_code == 200, dono.text
+
+
 # ------------------------------------------------------- resumo (regra 7)
 
 
