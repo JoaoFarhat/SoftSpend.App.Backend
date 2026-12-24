@@ -7,9 +7,12 @@ login, este contador precisa sair da memória para um armazenamento comum.
 A chave é o SHA-256 do e-mail validado e posto inteiro em minúsculas — espaços
 aparados e domínio canonicalizado antes — para que variações de maiúsculas da
 mesma conta compartilhem a contagem. O endereço nunca é gravado nem vai para o
-log. Cada chave guarda só os instantes das senhas erradas dos últimos 15
-minutos; com 10, a tentativa seguinte de login é bloqueada antes de conferir a
-senha. O mapa tem no máximo 50 mil chaves e descarta as mais velhas.
+log. Cada chave guarda só os instantes das tentativas dos últimos 15 minutos;
+com 10, a tentativa seguinte de login é bloqueada antes de conferir a senha.
+A tentativa é reservada antes dessa conferência, com consulta e gravação no
+mesmo lock, para que uma rajada concorrente não passe inteira antes do primeiro
+erro. O mapa tem no máximo 50 mil chaves e descarta as menos recentemente
+consultadas ou gravadas.
 """
 
 import hashlib
@@ -52,6 +55,31 @@ def _podar(tentativas: deque[float], agora: float) -> None:
         tentativas.popleft()
 
 
+def _tentativas_vivas(chave: str, agora: float) -> deque[float] | None:
+    tentativas = _tentativas.get(chave)
+    if tentativas is None:
+        return None
+    _podar(tentativas, agora)
+    if not tentativas:
+        del _tentativas[chave]
+        return None
+    _tentativas.move_to_end(chave)
+    return tentativas
+
+
+def _espera(tentativas: deque[float], agora: float) -> int | None:
+    if len(tentativas) < MAX_ERROS:
+        return None
+    indice_liberacao = len(tentativas) - MAX_ERROS
+    faltam = tentativas[indice_liberacao] + JANELA_SEGUNDOS - agora
+    return max(1, math.ceil(faltam))
+
+
+def _descartar_excesso() -> None:
+    while len(_tentativas) > MAX_CHAVES:
+        _tentativas.popitem(last=False)
+
+
 def espera_bloqueio(email: str) -> int | None:
     """Segundos até destravar a conta, ou `None` quando pode tentar.
 
@@ -61,18 +89,10 @@ def espera_bloqueio(email: str) -> int | None:
     agora = _agora()
     chave = _chave_email(email)
     with _lock:
-        tentativas = _tentativas.get(chave)
+        tentativas = _tentativas_vivas(chave, agora)
         if tentativas is None:
             return None
-        _podar(tentativas, agora)
-        if not tentativas:
-            del _tentativas[chave]
-            return None
-        if len(tentativas) < MAX_ERROS:
-            return None
-        indice_liberacao = len(tentativas) - MAX_ERROS
-        faltam = tentativas[indice_liberacao] + JANELA_SEGUNDOS - agora
-        return max(1, math.ceil(faltam))
+        return _espera(tentativas, agora)
 
 
 def registrar_erro(email: str) -> None:
@@ -80,15 +100,50 @@ def registrar_erro(email: str) -> None:
     agora = _agora()
     chave = _chave_email(email)
     with _lock:
-        tentativas = _tentativas.get(chave)
+        tentativas = _tentativas_vivas(chave, agora)
         if tentativas is None:
             tentativas = deque()
             _tentativas[chave] = tentativas
-        else:
-            _podar(tentativas, agora)
         tentativas.append(agora)
-        while len(_tentativas) > MAX_CHAVES:
-            _tentativas.popitem(last=False)
+        _tentativas.move_to_end(chave)
+        _descartar_excesso()
+
+
+def reservar_tentativa(email: str) -> int | None:
+    """Reserva uma tentativa e devolve a espera quando a conta está travada.
+
+    A consulta do bloqueio e a gravação da tentativa acontecem dentro do mesmo
+    lock. A reserva vale como erro se a senha estiver errada, é zerada pelo
+    login certo e precisa ser desfeita quando o login termina em erro interno.
+    """
+    agora = _agora()
+    chave = _chave_email(email)
+    with _lock:
+        tentativas = _tentativas_vivas(chave, agora)
+        if tentativas is not None:
+            espera = _espera(tentativas, agora)
+            if espera is not None:
+                return espera
+        else:
+            tentativas = deque()
+            _tentativas[chave] = tentativas
+        tentativas.append(agora)
+        _tentativas.move_to_end(chave)
+        _descartar_excesso()
+        return None
+
+
+def desfazer_tentativa(email: str) -> None:
+    """Desconta uma tentativa reservada cujo login terminou em erro interno."""
+    agora = _agora()
+    chave = _chave_email(email)
+    with _lock:
+        tentativas = _tentativas_vivas(chave, agora)
+        if tentativas is None:
+            return
+        tentativas.pop()
+        if not tentativas:
+            del _tentativas[chave]
 
 
 def zerar(email: str) -> None:
