@@ -1,5 +1,5 @@
 [Unit]
-Description=SoftSpend - conciliação diária das assinaturas com a Apple (docs/assinatura.md §2.7)
+Description=SoftSpend - conciliação diária das assinaturas com a Apple e o Google Play (docs/assinatura.md §2.7)
 Wants=network-online.target
 After=network-online.target mysql.service
 OnFailure=softspend-alerta@%n.service
@@ -9,7 +9,7 @@ Type=oneshot
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/home/ubuntu/SoftSpend/Python
-# Mesmo .env da API (banco e APPLE_*); sem uvicorn e sem rota pública.
+# Mesmo .env da API (banco, APPLE_* e GOOGLE_PLAY_*); sem uvicorn e sem rota pública.
 EnvironmentFile=/home/ubuntu/SoftSpend/Python/.env
 ExecStart=/home/ubuntu/SoftSpend/Python/.venv/bin/python -m services.assinatura_job
 StandardOutput=append:/var/log/softspend/assinaturas.log

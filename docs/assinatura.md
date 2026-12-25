@@ -127,8 +127,10 @@ Códigos de `Get All Subscription Statuses` (campo `status`) que `reconciliar` t
 
 - Um **timer do systemd** (`softspend-assinaturas.timer` + `.service`, mesmo molde do backup em `deploy/ec2/`), uma vez por dia, que roda um comando do próprio app (`python -m services.assinatura_job`), sem rota pública e sem depender do uvicorn.
 - Para cada linha `assinaturas` com `original_transaction_id` e status diferente de `expired`/`revoked`, **ou** que expirou nos últimos 7 dias: consulta `Get All Subscription Statuses` **no ambiente da linha** e chama `reconciliar`. Serve de rede de segurança para webhook perdido.
-- Falha de uma linha não derruba as outras; o resumo vai ao log (só contagens, sem ids nem valores). Limite de vazão simples (pausa curta entre linhas) para não estourar a cota da Apple.
-- Instalado pelo `deploy/ec2/setup.sh`, **desligado** até existirem as variáveis `APPLE_*` (como o timer do backup).
+- Depois da Apple, uma segunda passada no Google Play (§9.6), no mesmo job.
+- Só roda a loja configurada. Falha de uma linha não derruba as outras; o resumo vai ao log (só contagens por loja, sem ids, tokens nem valores). Limite de vazão simples (pausa curta entre linhas) para não estourar a cota da Apple e do Google.
+- Saída: `0` sem falha; `1` se alguma linha falhou, se um `acknowledge` do Google não saiu ou se uma das lojas configuradas não tinha como rodar (credencial ilegível); `2` se **nem** Apple **nem** Google estão configurados (ou a única configurada não tinha como rodar).
+- Instalado pelo `deploy/ec2/setup.sh`, **desligado** até existirem as variáveis `APPLE_*` completas (com os certificados) **ou** `GOOGLE_PLAY_CREDENCIAIS` no `.env` (como o timer do backup).
 
 ### 2.8 Tarefas AS2 e testes
 
@@ -340,5 +342,15 @@ Nunca vão para log: o conteúdo das credenciais, o access token e o `purchase_t
 - Conta de serviço no Google Cloud com acesso ao app no Play Console, tópico Pub/Sub com push para `/api/webhooks/google` (autenticação OIDC) e o tópico ligado em "Notificações em tempo real" do Play Console.
 - Produtos no Play Console com os mesmos ids da Apple (`br.com.softspend.app.assinatura.mensal`/`.anual`).
 - O app Android manda o `app_account_token` do `GET /api/assinatura` como `obfuscatedAccountId` no `BillingFlowParams`.
-- O job diário (`assinatura_job`) ainda só concilia a Apple; o Google depende dos avisos do Pub/Sub (que o Google repete por até 7 dias).
 - Testes em `Python/tests/test_assinatura_google.py` (Google e token do Pub/Sub trocados por `monkeypatch`, sem rede).
+
+### 9.6 Conciliação diária no Google
+
+O estado do Google muda pelo aviso do Pub/Sub. Se um aviso se perde (servidor fora, 503 por configuração, Pub/Sub desistindo depois de 7 dias), a renovação não chega e quem paga perde o acesso em `google_expira_em`, ou o cancelamento não chega e quem cancelou segue com renovação automática ligada no banco. O job diário (§2.7) cobre isso depois da passada da Apple:
+
+- Consulta as linhas com `google_purchase_token` e `google_status` diferente de `expired`/`revoked`, **ou** `expired` com `google_expira_em` nos últimos 7 dias.
+- `revoked` nunca é reconsultado: o estorno não aparece na `subscriptionsv2.get`, que poderia devolver o acesso.
+- Para cada uma: `obter_cliente_google().obter(token)` e `reconciliar_google`, com commit por linha; depois do commit, `acknowledge` se a compra ainda estiver pendente (sem ele o Google estorna em 3 dias).
+- Compra que o Google não acha (`obter` devolve `None`) conta como "sem estado" e não muda a linha.
+- Falha de uma linha não para as outras. O log leva só as contagens (linhas, reconciliadas, sem estado, falhas, confirmadas, confirmações que falharam): nunca o token, nem os 8 primeiros caracteres, nem ids.
+- Testes em `Python/tests/test_assinatura_google.py` (seção 8) e as saídas 0/1/2 em `Python/tests/test_assinatura_as2.py`.
