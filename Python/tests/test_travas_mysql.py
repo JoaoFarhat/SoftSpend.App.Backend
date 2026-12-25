@@ -17,10 +17,13 @@ ficar de fato esperando na fila do InnoDB.
 Para não pendurar o CI: `innodb_lock_wait_timeout` curto nas conexões da API,
 barreira com prazo e um prazo para cada caso inteiro.
 
-Conferido em todo caso: nenhum 500 (o deadlock 1213 sairia como 500 pelo
-handler global) e as contas da viagem fecham — `gasto_total` igual à soma dos
-gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os gastos
-dele, pela mesma conta do `scripts/conferir_saldos.py` (`_confere_contas`).
+Conferido nos casos da viagem: nenhum 500 (o deadlock 1213 sairia como 500
+pelo handler global) e as contas da viagem fecham — `gasto_total` igual à soma
+dos gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os
+gastos dele, pela mesma conta do `scripts/conferir_saldos.py`
+(`_confere_contas`). Ao final ficam os casos do "Esqueci minha senha": a
+contagem atômica das tentativas e o uso único do código também só existem de
+verdade com o InnoDB pondo os pedidos lado a lado.
 """
 
 import importlib
@@ -1106,3 +1109,175 @@ def test_apagar_o_gasto_enquanto_o_dia_dele_e_apagado(api, monkeypatch, primeiro
     gasto_total, saldos = _confere_contas(api, v["ciclo"])
     assert gasto_total == Decimal("5.00")
     assert saldos == {dia_b: Decimal("95.00")}
+
+
+# ---------------------------------------------------- esqueci minha senha
+
+PRAZO_REDEFINICAO = 15
+
+
+def _usuario_com_senha(api: _Api, papel: str, senha: str) -> tuple[str, str]:
+    from services import auth_service
+
+    user_id = api.usuario(papel)
+    with api.engine.begin() as conexao:
+        conexao.execute(
+            text("UPDATE users SET senha_hash = :hash WHERE id = :id"),
+            {"hash": auth_service._hash_senha(senha), "id": user_id},
+        )
+    return user_id, f"{user_id}@example.com"
+
+
+def _pedir_codigo(api: _Api, user_id: str, email: str, monkeypatch) -> str:
+    from services import email_service
+
+    monkeypatch.setenv("EMAIL_REMETENTE", "SoftSpend <nao-responda@softspend.com.br>")
+    enviados = []
+    monkeypatch.setattr(
+        email_service,
+        "enviar_codigo_redefinicao",
+        lambda para, nome, codigo, minutos: enviados.append(
+            (para, nome, codigo, minutos)
+        ),
+    )
+
+    resposta = api.como(user_id).post("/auth/senha/esqueci", json={"email": email})
+    assert resposta.status_code == 202, resposta.text
+    assert len(enviados) == 1
+    assert enviados[0][0] == email
+    return enviados[0][2]
+
+
+def _tentativas_do_codigo(api: _Api, user_id: str) -> int | None:
+    with api.engine.connect() as conexao:
+        return conexao.execute(
+            text(
+                "SELECT tentativas FROM codigos_redefinicao_senha "
+                "WHERE user_id = :id"
+            ),
+            {"id": user_id},
+        ).scalar()
+
+
+def _redefinir(api: _Api, user_id: str, email: str, codigo: str, senha: str):
+    return api.como(user_id).post(
+        "/auth/senha/redefinir",
+        json={"email": email, "codigo": codigo, "nova_senha": senha},
+    )
+
+
+def _em_paralelo(pedidos, prazo=PRAZO_REDEFINICAO):
+    """Roda os pedidos em threads; um pedido preso além do prazo falha o caso."""
+    executor = ThreadPoolExecutor(max_workers=len(pedidos))
+    try:
+        futuros = [executor.submit(pedido) for pedido in pedidos]
+        _, pendentes = wait(futuros, timeout=prazo)
+        if pendentes:
+            pytest.fail(f"Pedido pendurado por mais de {prazo} s (trava presa?)")
+        respostas = [futuro.result() for futuro in futuros]
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    for resposta in respostas:
+        assert resposta.status_code != 500, resposta.text
+    return respostas
+
+
+def _barreira_em(monkeypatch, modulo, nome: str, total: int):
+    """Alinha as `total` primeiras chamadas da função e deixa as demais passar."""
+    original = getattr(modulo, nome)
+    barreira = threading.Barrier(total, timeout=ESPERA_BARREIRA)
+    trava = threading.Lock()
+    chamadas = [0]
+
+    def com_barreira(*args, **kwargs):
+        with trava:
+            chamadas[0] += 1
+            segurar = chamadas[0] <= total
+        if segurar:
+            barreira.wait()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo, nome, com_barreira)
+    return barreira, chamadas
+
+
+def test_vinte_tentativas_erradas_juntas_nao_passam_de_cinco(api, monkeypatch):
+    """20 `POST /auth/senha/redefinir` errados ao mesmo tempo: só 5 contam.
+
+    A barreira fica na entrada de `_contar_tentativa`, depois de todos terem
+    lido o código e antes do UPDATE `tentativas < 5`: a rajada chega de fato
+    junta à trava do InnoDB. No fim a contagem vale 5 e nem o código certo
+    entra mais.
+    """
+    from services import redefinicao_senha_service as srv
+
+    user_id, email = _usuario_com_senha(api, "senha", "Senha123!")
+    codigo = _pedir_codigo(api, user_id, email, monkeypatch)
+    base = int(codigo)
+    errados = [f"{(base + n) % 1_000_000:06d}" for n in range(1, 21)]
+    barreira, chamadas = _barreira_em(
+        monkeypatch, srv, "_contar_tentativa", len(errados)
+    )
+
+    respostas = _em_paralelo(
+        [
+            lambda errado=errado: _redefinir(
+                api, user_id, email, errado, "Nova#Senha9"
+            )
+            for errado in errados
+        ]
+    )
+
+    assert not barreira.broken, "algum pedido não chegou à contagem"
+    assert chamadas[0] == len(errados)
+    assert [resposta.status_code for resposta in respostas] == [400] * len(errados)
+    for resposta in respostas:
+        assert resposta.json()["error"] == "invalid_reset_code"
+    assert _tentativas_do_codigo(api, user_id) == 5
+
+    certo = _redefinir(api, user_id, email, codigo, "Nova#Senha9")
+    assert certo.status_code == 400, certo.text
+    assert certo.json()["error"] == "invalid_reset_code"
+    assert _tentativas_do_codigo(api, user_id) == 5
+
+
+def test_dois_pedidos_com_o_codigo_certo_ao_mesmo_tempo_so_um_troca(
+    api, monkeypatch
+):
+    """Dois usos do código certo ao mesmo tempo: exatamente um troca a senha.
+
+    A barreira fica na entrada de `_trocar_senha`, antes do `SELECT ... FOR
+    UPDATE`: um pedido trava e apaga a linha; o outro, que já tinha conferido o
+    mesmo código, relê com trava, não a acha mais e recebe o mesmo
+    `invalid_reset_code` de um código já usado.
+    """
+    from services import redefinicao_senha_service as srv
+
+    user_id, email = _usuario_com_senha(api, "senha", "Senha123!")
+    codigo = _pedir_codigo(api, user_id, email, monkeypatch)
+    senhas = ["Primeira#Senha9", "Segunda#Senha9"]
+    barreira, chamadas = _barreira_em(monkeypatch, srv, "_trocar_senha", 2)
+
+    respostas = _em_paralelo(
+        [
+            lambda senha=senha: _redefinir(api, user_id, email, codigo, senha)
+            for senha in senhas
+        ]
+    )
+
+    assert not barreira.broken, "algum pedido não chegou à troca da senha"
+    assert chamadas[0] == 2
+    assert sorted(resposta.status_code for resposta in respostas) == [204, 400], [
+        resposta.text for resposta in respostas
+    ]
+    venceu = respostas[0].status_code == 204
+    senha_vencedora = senhas[0] if venceu else senhas[1]
+    recusada = respostas[1] if venceu else respostas[0]
+    assert recusada.json()["error"] == "invalid_reset_code"
+    assert _tentativas_do_codigo(api, user_id) is None
+
+    login = api.como(user_id).post(
+        "/auth/login", json={"email": email, "senha": senha_vencedora}
+    )
+    assert login.status_code == 200, login.text
