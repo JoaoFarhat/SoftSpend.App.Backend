@@ -170,9 +170,17 @@ class _Barreira:
     dessa conta pega a trava, e só então o outro pede a dele (e fica na fila
     do InnoDB até o primeiro fazer commit). Por isso os casos com ordem fixa
     usam contas diferentes nos dois pedidos (dono e convidado).
+
+    `travar_ciclo_por_id` não recebe a conta; com ordem fixa, `conta_por_id`
+    diz de quem é essa trava (a nota do convidado, `_travar_gasto_comprovante`).
     """
 
-    def __init__(self, monkeypatch, primeiro: str | None = None):
+    def __init__(
+        self,
+        monkeypatch,
+        primeiro: str | None = None,
+        conta_por_id: str | None = None,
+    ):
         from repositories import ciclo_repository
 
         self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
@@ -194,7 +202,7 @@ class _Barreira:
             )
 
         def travar_ciclo_por_id(db, ciclo_id):
-            return self._na_vez(lambda: original_travar(db, ciclo_id), None)
+            return self._na_vez(lambda: original_travar(db, ciclo_id), conta_por_id)
 
         monkeypatch.setattr(ciclo_repository, "get_user_ciclo_by_id", get_user_ciclo_by_id)
         monkeypatch.setattr(ciclo_repository, "travar_ciclo_por_id", travar_ciclo_por_id)
@@ -788,6 +796,148 @@ def test_editar_gasto_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro
         assert gastos == [(gasto["id"], Decimal("30.00"))]
         assert gasto_total == Decimal("30.00")
         assert saldos[dia_a] == Decimal("70.00")
+
+
+def _storage_falso(monkeypatch) -> list:
+    """S3 falso: `salvar_comprovante` devolve uma key nova a cada subida.
+
+    Devolve a lista das keys mandadas apagar (`remover_comprovantes`, chamado
+    pelo `comprovante_cleanup` depois do commit ou do rollback).
+    """
+    from services import storage_service
+
+    apagadas = []
+    trava = threading.Lock()
+
+    def _salvar(user_id, gasto_id, _conteudo, _content_type):
+        return f"comprovantes/{user_id}/{gasto_id}-{uuid.uuid4().hex[:12]}.jpg"
+
+    def _remover(keys):
+        with trava:
+            apagadas.extend(keys)
+
+    monkeypatch.setattr(storage_service, "esta_configurado", lambda: True)
+    monkeypatch.setattr(storage_service, "salvar_comprovante", _salvar)
+    monkeypatch.setattr(storage_service, "remover_comprovantes", _remover)
+    return apagadas
+
+
+def _key_gravada(api: _Api, gasto_id: int, key: str | None = None) -> str | None:
+    """Lê a `comprovante_key` do gasto; com `key`, grava antes direto no banco."""
+    with api.engine.begin() as conexao:
+        if key is not None:
+            conexao.execute(
+                text("UPDATE gastos_dia SET comprovante_key = :key WHERE id = :id"),
+                {"key": key, "id": gasto_id},
+            )
+        return conexao.execute(
+            text("SELECT comprovante_key FROM gastos_dia WHERE id = :id"),
+            {"id": gasto_id},
+        ).scalar_one()
+
+
+def _jpeg() -> bytes:
+    """JPEG pelos magic bytes: o `filetype` da rota só olha o começo."""
+    return b"\xff\xd8\xff\xe0" + b"\x00" * 1020
+
+
+@pytest.mark.parametrize("primeiro", ["remover", "anexar"])
+def test_anexar_nota_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro):
+    """(7a) `POST /gastos/{id}/comprovante` do convidado junto com a remoção dele.
+
+    A foto sobe (S3 falso) antes da trava; o convidado trava a viagem, relê a
+    participação com trava e só então o gasto. Remoção primeiro: 404, a key
+    gravada continua a antiga e a nota nova é mandada apagar (rollback).
+    Nota primeiro: a nota nova fica, a antiga é mandada apagar e a remoção
+    passa.
+    """
+    apagadas = _storage_falso(monkeypatch)
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, _ = v["dias"]
+    gasto = _gasto(api.como(dono), dia_a, "30.00")
+    antiga = f"comprovantes/{dono}/{gasto['id']}-antiga.jpg"
+    _key_gravada(api, gasto["id"], antiga)
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=dono if primeiro == "remover" else convidado,
+        conta_por_id=convidado,
+    )
+
+    anexar, remover = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post(
+            f"/gastos/{gasto['id']}/comprovante",
+            files={"imagem": ("nota.jpg", _jpeg(), "image/jpeg")},
+        ),
+        lambda: api.como(dono).delete(
+            f"/ciclos/{v['ciclo']}/participantes/{convidado}"
+        ),
+    )
+
+    assert remover.status_code == 204, remover.text
+    assert _participantes(api, v["ciclo"]) == []
+    gravada = _key_gravada(api, gasto["id"])
+    if primeiro == "anexar":
+        assert anexar.status_code == 200, anexar.text
+        assert anexar.json()["tem_comprovante"] is True
+        assert gravada not in (None, antiga)
+        assert gravada.startswith(f"comprovantes/{dono}/")
+        assert apagadas == [antiga]
+    else:
+        assert anexar.status_code == 404, anexar.text
+        assert gravada == antiga
+        assert len(apagadas) == 1
+        assert apagadas[0] != antiga
+        assert apagadas[0].startswith(f"comprovantes/{dono}/{gasto['id']}-")
+    _confere_contas(api, v["ciclo"])
+
+
+@pytest.mark.parametrize("primeiro", ["remover", "tirar"])
+def test_tirar_nota_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro):
+    """(7b) `DELETE /gastos/{id}/comprovante` do convidado junto com a remoção.
+
+    Remoção primeiro: 404, a nota continua no gasto e nada é apagado do
+    bucket. Nota primeiro: a nota sai (e é mandada apagar) e a remoção passa.
+    """
+    apagadas = _storage_falso(monkeypatch)
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, _ = v["dias"]
+    gasto = _gasto(api.como(dono), dia_a, "30.00")
+    antiga = f"comprovantes/{dono}/{gasto['id']}-antiga.jpg"
+    _key_gravada(api, gasto["id"], antiga)
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=dono if primeiro == "remover" else convidado,
+        conta_por_id=convidado,
+    )
+
+    tirar, remover = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).delete(f"/gastos/{gasto['id']}/comprovante"),
+        lambda: api.como(dono).delete(
+            f"/ciclos/{v['ciclo']}/participantes/{convidado}"
+        ),
+    )
+
+    assert remover.status_code == 204, remover.text
+    assert _participantes(api, v["ciclo"]) == []
+    gravada = _key_gravada(api, gasto["id"])
+    if primeiro == "tirar":
+        assert tirar.status_code == 200, tirar.text
+        assert tirar.json()["tem_comprovante"] is False
+        assert gravada is None
+        assert apagadas == [antiga]
+    else:
+        assert tirar.status_code == 404, tirar.text
+        assert gravada == antiga
+        assert apagadas == []
+    _confere_contas(api, v["ciclo"])
 
 
 # ------------------------------------------- dois pedidos no mesmo gasto

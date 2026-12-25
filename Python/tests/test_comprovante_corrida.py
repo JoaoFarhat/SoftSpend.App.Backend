@@ -18,10 +18,15 @@ import uuid
 from sqlalchemy.orm import Session
 
 import models
-from repositories import gasto_repository
+from repositories import (
+    ciclo_repository,
+    gasto_repository,
+    participante_repository,
+)
 from services import gasto_service, storage_service
 from test_core_api import (
     USER_A,
+    USER_B,
     _criar_ciclo_dia_gasto,
     ambiente,  # fixture reutilizada de test_core_api
 )
@@ -251,3 +256,131 @@ def test_remover_com_nota_trocada_por_outro_pedido_apaga_a_atual(
     assert arquivos == {}
     gasto_db = ambiente.session.get(models.Gasto, gasto["id"])
     assert gasto_db.comprovante_key is None
+
+
+# ------------------------------------------------ convidado removido no meio
+#
+# O convidado confere o acesso sem trava (`buscar_gasto`); antes de travar o
+# gasto, trava a viagem e relê a participação com trava. Aqui (SQLite, sem
+# `FOR UPDATE`) a remoção é feita por outra sessão no meio do pedido; a
+# corrida de verdade, nas duas ordens, está em `test_travas_mysql.py`.
+
+
+def _convidado_no_gasto_do_dono(ambiente) -> dict:
+    client = ambiente.como(USER_A)
+    ciclo, _, gasto = _criar_ciclo_dia_gasto(client)
+    ambiente.session.add(
+        models.CicloParticipante(ciclo_id=ciclo["id"], user_id=USER_B)
+    )
+    ambiente.session.commit()
+    return {"ciclo": ciclo["id"], "gasto": gasto["id"]}
+
+
+def _remover_participante_em_outra_sessao(engine, ciclo_id: int) -> None:
+    with Session(engine) as outra:
+        outra.query(models.CicloParticipante).filter_by(
+            ciclo_id=ciclo_id, user_id=USER_B
+        ).delete(synchronize_session=False)
+        outra.commit()
+
+
+def _espiar_travas(monkeypatch, antes_da_viagem=None) -> list:
+    eventos = []
+    travar_viagem = ciclo_repository.travar_ciclo_por_id
+    participa = participante_repository.participa
+    travar_gasto = gasto_repository.find_gasto_for_update
+
+    def espia_viagem(db, ciclo_id):
+        if antes_da_viagem:
+            antes_da_viagem(ciclo_id)
+        eventos.append("viagem")
+        return travar_viagem(db, ciclo_id)
+
+    def espia_participa(db, ciclo_id, user_id, para_atualizar=False):
+        eventos.append("participante" if para_atualizar else "participa-sem-trava")
+        return participa(db, ciclo_id, user_id, para_atualizar=para_atualizar)
+
+    def espia_gasto(db, gasto_id):
+        eventos.append("gasto")
+        return travar_gasto(db, gasto_id)
+
+    monkeypatch.setattr(ciclo_repository, "travar_ciclo_por_id", espia_viagem)
+    monkeypatch.setattr(participante_repository, "participa", espia_participa)
+    monkeypatch.setattr(gasto_repository, "find_gasto_for_update", espia_gasto)
+    return eventos
+
+
+def test_convidado_trava_viagem_participante_e_gasto_nessa_ordem(
+    ambiente, monkeypatch
+):
+    _storage_falso(monkeypatch)
+    v = _convidado_no_gasto_do_dono(ambiente)
+    eventos = _espiar_travas(monkeypatch)
+    convidado = ambiente.como(USER_B)
+
+    anexar = _post_comprovante(convidado, v["gasto"], _jpeg())
+    tirar = convidado.delete(f"/gastos/{v['gasto']}/comprovante")
+
+    assert anexar.status_code == 200, anexar.text
+    assert tirar.status_code == 200, tirar.text
+    assert eventos == ["viagem", "participante", "gasto"] * 2
+
+
+def test_dono_so_trava_o_gasto_na_nota(ambiente, monkeypatch):
+    _storage_falso(monkeypatch)
+    v = _convidado_no_gasto_do_dono(ambiente)
+    eventos = _espiar_travas(monkeypatch)
+    dono = ambiente.como(USER_A)
+
+    assert _post_comprovante(dono, v["gasto"], _jpeg()).status_code == 200
+    assert dono.delete(f"/gastos/{v['gasto']}/comprovante").status_code == 200
+    assert eventos == ["gasto", "gasto"]
+
+
+def test_convidado_removido_durante_o_upload_descarta_a_nota_nova(
+    ambiente, monkeypatch
+):
+    arquivos, subidas = _storage_falso(monkeypatch)
+    v = _convidado_no_gasto_do_dono(ambiente)
+    _definir_comprovante(ambiente, v["gasto"], KEY_0, arquivos)
+    engine = ambiente.session.get_bind()
+    eventos = _espiar_travas(
+        monkeypatch,
+        antes_da_viagem=lambda ciclo_id: _remover_participante_em_outra_sessao(
+            engine, ciclo_id
+        ),
+    )
+
+    resposta = _post_comprovante(ambiente.como(USER_B), v["gasto"], _jpeg())
+
+    assert resposta.status_code == 404, resposta.text
+    # O gasto nem chega a ser travado; a nota antiga fica e a nova (só ela)
+    # sai do bucket pelo rollback.
+    assert eventos == ["viagem", "participante"]
+    assert len(subidas) == 1
+    assert subidas[0] not in arquivos
+    assert set(arquivos) == {KEY_0, _thumb(KEY_0)}
+    ambiente.session.expire_all()
+    assert ambiente.session.get(models.Gasto, v["gasto"]).comprovante_key == KEY_0
+
+
+def test_convidado_removido_antes_de_tirar_a_nota_recebe_404(
+    ambiente, monkeypatch
+):
+    arquivos, _ = _storage_falso(monkeypatch)
+    v = _convidado_no_gasto_do_dono(ambiente)
+    _definir_comprovante(ambiente, v["gasto"], KEY_0, arquivos)
+    engine = ambiente.session.get_bind()
+    _espiar_travas(
+        monkeypatch,
+        antes_da_viagem=lambda ciclo_id: _remover_participante_em_outra_sessao(
+            engine, ciclo_id
+        ),
+    )
+
+    resposta = ambiente.como(USER_B).delete(f"/gastos/{v['gasto']}/comprovante")
+
+    assert resposta.status_code == 404, resposta.text
+    assert set(arquivos) == {KEY_0, _thumb(KEY_0)}
+    ambiente.session.expire_all()
+    assert ambiente.session.get(models.Gasto, v["gasto"]).comprovante_key == KEY_0
