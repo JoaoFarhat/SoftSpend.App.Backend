@@ -122,10 +122,12 @@ def get_user_ciclo_by_id(
 def travar_ciclo_por_id(db: Session, ciclo_id: int):
     """Trava a viagem pelo id, sem conferir acesso.
 
-    Só para o aceite do convite (`convite_service.aceitar`): quem entra ainda
+    Para o aceite do convite (`convite_service.aceitar`): quem entra ainda
     não tem acesso, e é o código válido, conferido antes, que o autoriza.
     Serializa os aceites da mesma viagem (teto de convidados e uso único do
-    código) na ordem de sempre: viagem primeiro.
+    código) na ordem de sempre: viagem primeiro. E para a nota do convidado
+    (`gasto_service._travar_gasto_comprovante`), que confere a participação
+    logo depois com `participante_repository.participa(..., para_atualizar=True)`.
     """
     return (
         db.query(models.Ciclo)
