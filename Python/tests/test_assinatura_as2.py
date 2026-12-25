@@ -161,6 +161,8 @@ def ambiente(monkeypatch, tmp_path):
     monkeypatch.delenv("OPEN_FINANCE_ENABLED", raising=False)
     monkeypatch.delenv("BILLING_ENFORCEMENT", raising=False)
     monkeypatch.delenv("APPLE_ACEITA_SANDBOX", raising=False)
+    # O job diário também roda a passada do Google quando ela está configurada.
+    monkeypatch.delenv("GOOGLE_PLAY_CREDENCIAIS", raising=False)
     monkeypatch.setenv("APPLE_BUNDLE_ID", BUNDLE)
     sys.modules.pop("main", None)
     app = importlib.import_module("main").app
@@ -898,7 +900,7 @@ def test_job_reconcilia_so_as_linhas_certas_no_ambiente_da_linha(ambiente):
             status, ambiente=ambiente_apple,
         )
     pausas = []
-    contagem = assinatura_job.executar(ambiente.session, pausa=0.5, dormir=pausas.append)
+    contagem = assinatura_job.executar_apple(ambiente.session, pausa=0.5, dormir=pausas.append)
 
     assert sorted(ambiente.fake.consultas) == sorted([
         ("Production", "otid-ativa"), ("Production", "otid-carencia"), ("Sandbox", "otid-expirou_3_dias"),
@@ -917,7 +919,7 @@ def test_job_uma_falha_nao_impede_as_outras(ambiente):
         ambiente.fake.estado(_tx(original_transaction_id=f"otid-{nome}"), 1, ambiente=amb_apple)
     ambiente.fake.falhar.add("otid-ativa")
 
-    contagem = assinatura_job.executar(ambiente.session, pausa=0)
+    contagem = assinatura_job.executar_apple(ambiente.session, pausa=0)
     assert contagem["falhas"] == 1
     assert contagem["reconciliadas"] == 2
     assert ambiente.linha("ativa").status == "active"  # intocada
@@ -949,8 +951,119 @@ def test_job_status_desconhecido_reconcilia_e_sai_com_0(ambiente, monkeypatch):
 
 def test_job_sem_configuracao_sai_com_2(monkeypatch):
     monkeypatch.delenv("APPLE_BUNDLE_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_PLAY_CREDENCIAIS", raising=False)
     monkeypatch.setattr("logging_config.setup_logging", lambda *a, **k: None)
     assert assinatura_job.main() == 2
+
+
+def test_job_com_google_configurado_a_apple_segue_igual(ambiente, monkeypatch):
+    """A passada do Google vem depois e não muda nada da Apple."""
+    import database
+
+    _semear_job(ambiente.session)
+    for nome, amb_apple in (("ativa", "Production"), ("carencia", "Production"), ("expirou_3_dias", "Sandbox")):
+        ambiente.fake.estado(_tx(original_transaction_id=f"otid-{nome}"), 1, ambiente=amb_apple)
+    ordem = []
+    executar_apple = assinatura_job.executar_apple
+
+    def apple(db, *a, **k):
+        ordem.append("apple")
+        return executar_apple(db, pausa=0)
+
+    def google(db, *a, **k):
+        ordem.append("google")
+        return {"total": 0, "reconciliadas": 0, "sem_estado": 0, "falhas": 0,
+                "confirmadas": 0, "confirmacoes_falhas": 0}
+
+    monkeypatch.setattr(assinatura_job, "executar_apple", apple)
+    monkeypatch.setattr(assinatura_job, "executar_google", google)
+    monkeypatch.setattr(apple_service, "configurada", lambda: True)
+    monkeypatch.setenv("GOOGLE_PLAY_CREDENCIAIS", "/nao/importa.json")
+    monkeypatch.setattr("logging_config.setup_logging", lambda *a, **k: None)
+    monkeypatch.setattr(database, "SessionLocal", lambda: ambiente.session)
+
+    assert assinatura_job.main() == 0
+    assert ordem == ["apple", "google"]
+    assert sorted(ambiente.fake.consultas) == sorted([
+        ("Production", "otid-ativa"), ("Production", "otid-carencia"), ("Sandbox", "otid-expirou_3_dias"),
+    ])
+    for nome in ("ativa", "carencia", "expirou_3_dias"):
+        assert ambiente.linha(nome).status == "active"
+    assert ambiente.linha("expirou_30_dias").status == "expired"
+    assert ambiente.linha("revogada_antiga").status == "revoked"
+
+
+def _contagem(falhas=0, confirmacoes_falhas=0, google=False):
+    contagem = {"total": 1, "reconciliadas": 1 - falhas, "sem_estado": 0, "falhas": falhas}
+    if google:
+        contagem.update(confirmadas=0, confirmacoes_falhas=confirmacoes_falhas)
+    return contagem
+
+
+@pytest.mark.parametrize(
+    "apple, google, resultado_apple, resultado_google, saida, rodaram",
+    [
+        # Nenhuma loja configurada: 2, nada roda.
+        (False, False, None, None, 2, []),
+        # Só uma configurada: roda só ela.
+        (True, False, "ok", None, 0, ["apple"]),
+        (False, True, None, "ok", 0, ["google"]),
+        (True, False, "falha", None, 1, ["apple"]),
+        (False, True, None, "falha", 1, ["google"]),
+        (False, True, None, "ack", 1, ["google"]),
+        # Só uma configurada e ela sem como rodar (credencial quebrada): 2, como antes.
+        (True, False, "nao_configurada", None, 2, ["apple"]),
+        (False, True, None, "nao_configurada", 2, ["google"]),
+        # As duas.
+        (True, True, "ok", "ok", 0, ["apple", "google"]),
+        (True, True, "falha", "ok", 1, ["apple", "google"]),
+        (True, True, "ok", "falha", 1, ["apple", "google"]),
+        # Uma das duas sem como rodar: a outra roda e o job avisa com 1.
+        (True, True, "nao_configurada", "ok", 1, ["apple", "google"]),
+        (True, True, "ok", "nao_configurada", 1, ["apple", "google"]),
+        (True, True, "nao_configurada", "nao_configurada", 2, ["apple", "google"]),
+    ],
+)
+def test_job_saidas_por_configuracao(
+    monkeypatch, apple, google, resultado_apple, resultado_google, saida, rodaram
+):
+    import database
+    from services import google_play_service
+
+    rodou = []
+
+    def executar_apple(db, *a, **k):
+        rodou.append("apple")
+        if resultado_apple == "nao_configurada":
+            raise apple_service.AppleNaoConfigurada("sem chave")
+        return _contagem(falhas=1 if resultado_apple == "falha" else 0)
+
+    def executar_google(db, *a, **k):
+        rodou.append("google")
+        if resultado_google == "nao_configurada":
+            raise google_play_service.GoogleNaoConfigurado("arquivo ilegível")
+        return _contagem(
+            falhas=1 if resultado_google == "falha" else 0,
+            confirmacoes_falhas=1 if resultado_google == "ack" else 0,
+            google=True,
+        )
+
+    sessoes = []
+
+    class _SessaoFalsa:
+        def close(self):
+            sessoes.append("fechada")
+
+    monkeypatch.setattr(assinatura_job, "executar_apple", executar_apple)
+    monkeypatch.setattr(assinatura_job, "executar_google", executar_google)
+    monkeypatch.setattr(apple_service, "configurada", lambda: apple)
+    monkeypatch.setattr(google_play_service, "configurado", lambda: google)
+    monkeypatch.setattr("logging_config.setup_logging", lambda *a, **k: None)
+    monkeypatch.setattr(database, "SessionLocal", _SessaoFalsa)
+
+    assert assinatura_job.main() == saida
+    assert rodou == rodaram
+    assert sessoes == (["fechada"] if rodaram else [])
 
 
 # ===================================== 6. replay de POST /ciclos sem acesso

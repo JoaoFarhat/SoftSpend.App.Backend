@@ -425,8 +425,6 @@ login e assinatura do PDF/CSV) devolve `relatorio.pdf`, `relatorio.csv` e
 O `User.id` no backend é UUID string. Cada usuário tem identificador globalmente
 único — impossível colidir entre ambientes (dev/prod).
 
-no app: ver `JoaoFarhat/SoftSpend`.
-
 ## Variáveis de ambiente (backend)
 
 Leitura de comprovante e de fatura com o Claude (`docs/leitura-por-claude.md`;
@@ -712,11 +710,22 @@ Assinatura AS2 (`docs/assinatura.md` §2): Apple no servidor.
   commit do resultado: falha interna dá 500 e a Apple repete.
 - Job diário: `python -m services.assinatura_job` (timer
   `deploy/ec2/softspend-assinaturas.timer`, 07:30 UTC, ligado pelo
-  `setup.sh` só com `APPLE_*` e certificados). Linhas com
-  `original_transaction_id` e status fora de `expired`/`revoked`, ou que
-  expiraram há até 7 dias, consultadas no ambiente da linha; falha de uma
-  não para as outras; log só com contagens. Saída 0, 1 (alguma falhou) ou 2
-  (sem configuração).
+  `setup.sh` com `APPLE_*` completas e certificados **ou** com
+  `GOOGLE_PLAY_CREDENCIAIS`; roda só a loja configurada).
+  - Apple (`executar_apple`): linhas com `original_transaction_id` e status
+    fora de `expired`/`revoked`, ou que expiraram há até 7 dias, consultadas
+    no ambiente da linha.
+  - Google (`executar_google`, depois da Apple; `docs/assinatura.md` §9.6):
+    linhas com `google_purchase_token` e `google_status` fora de
+    `expired`/`revoked`, ou `expired` com `google_expira_em` há até 7 dias
+    (`revoked` nunca volta: o estorno não aparece no `subscriptionsv2.get`).
+    `obter` + `reconciliar_google`, commit por linha, depois
+    `_confirmar_se_pendente`; `obter` devolvendo `None` = "sem estado", linha
+    intocada.
+  - Falha de uma linha não para as outras; log só com contagens por loja,
+    nunca token (nem `token_curto`) ou id. Saída 0; 1 se alguma linha ou
+    `acknowledge` falhou, ou se uma loja configurada não tinha como rodar; 2
+    se nem Apple nem Google estão configurados.
 - Testes em `tests/test_assinatura_as2.py` (`FakeApple`; nenhum chama a
   Apple).
 

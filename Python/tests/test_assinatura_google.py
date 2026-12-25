@@ -956,6 +956,246 @@ def test_token_curto():
     assert gp.token_curto(None) == "-"
 
 
+# ================================================ 8. conciliação diária
+#
+# `services/assinatura_job.executar_google` (`docs/assinatura.md` §9.6): rede
+# de segurança para aviso do Pub/Sub perdido.
+
+
+def _tok(nome: str) -> str:
+    return f"tok-{nome}-" + "z" * 100
+
+
+def _semear_google(session, linhas: dict) -> None:
+    import models
+
+    for nome, campos in linhas.items():
+        campos = dict(campos)
+        token = campos.pop("token", _tok(nome))
+        session.add(models.User(
+            id=f"g-{nome}", nome=nome, username=f"g-{nome}", email=f"g-{nome}@e.com", senha_hash="h",
+        ))
+        session.add(models.Assinatura(
+            user_id=f"g-{nome}", loja="google", google_purchase_token=token,
+            google_produto=MENSAL, **campos,
+        ))
+    session.commit()
+
+
+def _executar_job(session, **kwargs):
+    from services import assinatura_job
+
+    kwargs.setdefault("pausa", 0)
+    return assinatura_job.executar_google(session, **kwargs)
+
+
+def test_job_google_renovacao_sem_aviso_devolve_o_acesso(ambiente, monkeypatch):
+    monkeypatch.setenv("BILLING_ENFORCEMENT", "on")
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "renovou": dict(google_status="active", google_expira_em=agora - timedelta(hours=2),
+                        google_renovacao_automatica=True),
+    })
+    assert assinatura_service.tem_acesso(ambiente.session, "g-renovou") is False
+    nova_data = agora + timedelta(days=30)
+    ambiente.fake.compras[_tok("renovou")] = _compra(
+        token=_tok("renovou"), expira_em=nova_data, confirmacao_pendente=False,
+        order_id="GPA.1234-5678-9012-34567..0",
+    )
+
+    contagem = _executar_job(ambiente.session)
+
+    assert contagem["reconciliadas"] == 1 and contagem["falhas"] == 0
+    linha = ambiente.linha("g-renovou")
+    assert linha.google_status == "active"
+    assert linha.google_expira_em == nova_data
+    assert linha.google_order_id == "GPA.1234-5678-9012-34567..0"
+    assert assinatura_service.tem_acesso(ambiente.session, "g-renovou") is True
+
+
+def test_job_google_cancelamento_sem_aviso_tira_a_renovacao(ambiente):
+    agora = _agora_real()
+    fim = agora + timedelta(days=10)
+    _semear_google(ambiente.session, {
+        "cancelou": dict(google_status="active", google_expira_em=fim, google_renovacao_automatica=True),
+    })
+    ambiente.fake.compras[_tok("cancelou")] = _compra(
+        token=_tok("cancelou"), estado=gp.ESTADO_CANCELADA, expira_em=fim,
+        renovacao_automatica=False, confirmacao_pendente=False,
+    )
+
+    _executar_job(ambiente.session)
+
+    linha = ambiente.linha("g-cancelou")
+    assert linha.google_renovacao_automatica is False
+    # Ainda no período pago: segue com acesso até a data, e não depois dela.
+    assert linha.google_status == "active"
+    assert assinatura_service.calcular_melhor(linha, fim + timedelta(seconds=1))[1] is False
+
+
+def test_job_google_so_consulta_as_linhas_certas(ambiente):
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "ativa": dict(google_status="active", google_expira_em=agora + timedelta(days=5)),
+        "carencia": dict(google_status="grace", google_expira_em=agora + timedelta(days=2)),
+        "suspensa": dict(google_status="billing_retry", google_expira_em=agora - timedelta(days=20)),
+        "expirou_3_dias": dict(google_status="expired", google_expira_em=agora - timedelta(days=3)),
+        "expirou_30_dias": dict(google_status="expired", google_expira_em=agora - timedelta(days=30)),
+        "revogada_recente": dict(google_status="revoked", google_expira_em=agora - timedelta(days=1)),
+        "revogada_vigente": dict(google_status="revoked", google_expira_em=agora + timedelta(days=20)),
+    })
+    import models
+
+    # Linha só da Apple (sem token do Google) também fica de fora.
+    ambiente.session.add(models.Assinatura(user_id=USER_A, status="active"))
+    ambiente.session.commit()
+    for nome in ("ativa", "carencia", "suspensa", "expirou_3_dias", "expirou_30_dias",
+                 "revogada_recente", "revogada_vigente"):
+        # Se fosse consultada, a compra devolveria o acesso.
+        ambiente.fake.compras[_tok(nome)] = _compra(token=_tok(nome), confirmacao_pendente=False)
+
+    pausas = []
+    contagem = _executar_job(ambiente.session, pausa=0.5, dormir=pausas.append)
+
+    assert sorted(ambiente.fake.consultas) == sorted(
+        _tok(n) for n in ("ativa", "carencia", "suspensa", "expirou_3_dias")
+    )
+    assert contagem["total"] == 4 and contagem["reconciliadas"] == 4
+    assert pausas == [0.5, 0.5, 0.5]
+    assert ambiente.linha("g-expirou_30_dias").google_status == "expired"
+    assert ambiente.linha("g-revogada_recente").google_status == "revoked"
+    assert ambiente.linha("g-revogada_vigente").google_status == "revoked"
+    assert ambiente.linha(USER_A).google_status == "none"
+
+
+def test_job_google_falha_de_uma_linha_nao_para_a_seguinte(ambiente, monkeypatch):
+    agora = _agora_real()
+    expirada = agora - timedelta(hours=1)
+    _semear_google(ambiente.session, {
+        "a_falha": dict(google_status="active", google_expira_em=expirada),
+        "b_ok": dict(google_status="active", google_expira_em=expirada),
+        "c_some": dict(google_status="active", google_expira_em=expirada),
+    })
+    for nome in ("a_falha", "b_ok"):
+        ambiente.fake.compras[_tok(nome)] = _compra(token=_tok(nome), confirmacao_pendente=False)
+    # "c_some": o Google não acha a compra (`obter` devolve None).
+    obter = ambiente.fake.obter
+
+    def obter_com_falha(token):
+        if token == _tok("a_falha"):
+            obter(token)
+            raise gp.GoogleIndisponivel("HTTP 500")
+        return obter(token)
+
+    monkeypatch.setattr(ambiente.fake, "obter", obter_com_falha)
+
+    contagem = _executar_job(ambiente.session)
+
+    assert contagem == {
+        "total": 3, "reconciliadas": 1, "sem_estado": 1, "falhas": 1,
+        "confirmadas": 0, "confirmacoes_falhas": 0,
+    }
+    assert ambiente.linha("g-a_falha").google_expira_em == expirada  # intocada
+    assert ambiente.linha("g-b_ok").google_expira_em > agora
+    sem_estado = ambiente.linha("g-c_some")
+    assert sem_estado.google_status == "active"  # sem estado não muda a linha
+    assert sem_estado.google_expira_em == expirada
+    assert sem_estado.google_atualizado_em is None
+
+
+def test_job_google_confirma_compra_pendente(ambiente, monkeypatch):
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "pendente": dict(google_status="active", google_expira_em=agora + timedelta(days=30)),
+        "confirmada": dict(google_status="active", google_expira_em=agora + timedelta(days=30)),
+        "sem_acesso": dict(google_status="active", google_expira_em=agora + timedelta(days=30)),
+    })
+    ambiente.fake.compras[_tok("pendente")] = _compra(token=_tok("pendente"), confirmacao_pendente=True)
+    ambiente.fake.compras[_tok("confirmada")] = _compra(token=_tok("confirmada"), confirmacao_pendente=False)
+    # Pagamento pendente (`none`): não se confirma compra sem acesso.
+    ambiente.fake.compras[_tok("sem_acesso")] = _compra(
+        token=_tok("sem_acesso"), estado=gp.ESTADO_PENDENTE, confirmacao_pendente=True,
+    )
+
+    contagem = _executar_job(ambiente.session)
+
+    assert ambiente.fake.confirmadas == [_tok("pendente")]
+    assert contagem["confirmadas"] == 1 and contagem["confirmacoes_falhas"] == 0
+
+
+def test_job_google_acknowledge_que_falha_conta_e_nao_desfaz(ambiente, monkeypatch):
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "pendente": dict(google_status="active", google_expira_em=agora - timedelta(hours=1)),
+    })
+    ambiente.fake.compras[_tok("pendente")] = _compra(token=_tok("pendente"), confirmacao_pendente=True)
+
+    def ack_falha(produto, token):
+        raise gp.GoogleIndisponivel("acknowledge HTTP 500")
+
+    monkeypatch.setattr(ambiente.fake, "confirmar", ack_falha)
+
+    contagem = _executar_job(ambiente.session)
+
+    assert contagem["reconciliadas"] == 1 and contagem["confirmacoes_falhas"] == 1
+    assert ambiente.linha("g-pendente").google_expira_em > agora  # gravado mesmo assim
+
+
+def test_job_google_main_sai_com_1_se_uma_linha_falha(ambiente, monkeypatch):
+    import database
+    from services import assinatura_job
+
+    monkeypatch.setattr(apple_service, "configurada", lambda: False)
+    monkeypatch.setattr("logging_config.setup_logging", lambda *a, **k: None)
+    monkeypatch.setattr(database, "SessionLocal", lambda: ambiente.session)
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "ativa": dict(google_status="active", google_expira_em=agora + timedelta(days=5)),
+    })
+    ambiente.fake.compras[_tok("ativa")] = _compra(token=_tok("ativa"), confirmacao_pendente=False)
+    assert assinatura_job.main() == 0
+
+    ambiente.fake.fora_do_ar = True
+    assert assinatura_job.main() == 1
+
+
+def test_job_google_log_sem_token_nem_id(ambiente, caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG)
+    agora = _agora_real()
+    _semear_google(ambiente.session, {
+        "ok": dict(google_status="active", google_expira_em=agora - timedelta(hours=1)),
+        "falha": dict(google_status="active", google_expira_em=agora - timedelta(hours=1)),
+        "estranha": dict(google_status="active", google_expira_em=agora - timedelta(hours=1)),
+        "some": dict(google_status="active", google_expira_em=agora - timedelta(hours=1)),
+    })
+    ambiente.fake.compras[_tok("ok")] = _compra(token=_tok("ok"), confirmacao_pendente=True)
+    ambiente.fake.compras[_tok("estranha")] = _compra(
+        token=_tok("estranha"), estado="SUBSCRIPTION_STATE_NOVO", confirmacao_pendente=True,
+    )
+    obter = ambiente.fake.obter
+
+    def obter_com_falha(token):
+        if token == _tok("falha"):
+            raise gp.GoogleIndisponivel("HTTP 503")
+        return obter(token)
+
+    def ack_falha(produto, token):
+        raise gp.GoogleIndisponivel("acknowledge HTTP 500")
+
+    monkeypatch.setattr(ambiente.fake, "obter", obter_com_falha)
+    monkeypatch.setattr(ambiente.fake, "confirmar", ack_falha)
+
+    contagem = _executar_job(ambiente.session)
+    assert contagem["falhas"] == 1 and contagem["confirmacoes_falhas"] == 2
+
+    textos = _textos_de_log(caplog)
+    assert any("Conciliação diária (Google)" in t for t in textos)
+    proibidos = []
+    for nome in ("ok", "falha", "estranha", "some"):
+        proibidos += [_tok(nome), _tok(nome)[:8], f"g-{nome}"]
+    assert not [t for t in textos for p in proibidos if p in t]
+
+
 # ============================================================ 7. migration
 
 

@@ -685,11 +685,12 @@ def _pode_trocar_token(assinatura, compra, agora: datetime) -> bool:
     return traduzir_estado_google(compra, agora) in ESTADOS_COM_ACESSO
 
 
-def _confirmar_se_pendente(cliente, compra, status: str) -> None:
+def _confirmar_se_pendente(cliente, compra, status: str, com_token: bool = True) -> None:
     """`acknowledge` da compra nova (sem ele o Google estorna em 3 dias).
 
-    Falha aqui não desfaz a gravação: o próximo aviso do Pub/Sub (ou o app
-    mandando de novo) tenta de novo.
+    Falha aqui não desfaz a gravação: o próximo aviso do Pub/Sub, o app
+    mandando de novo ou a conciliação diária tentam de novo. O job diário
+    passa `com_token=False` (o log dele não leva nem o `token_curto`).
     """
     from services import google_play_service as gp
 
@@ -698,10 +699,13 @@ def _confirmar_se_pendente(cliente, compra, status: str) -> None:
     try:
         cliente.confirmar(compra.produto, compra.purchase_token)
     except gp.GoogleIndisponivel as exc:
-        logger.warning(
-            "acknowledge da compra %s falhou (%s); fica para o próximo aviso",
-            gp.token_curto(compra.purchase_token), exc,
-        )
+        if com_token:
+            logger.warning(
+                "acknowledge da compra %s falhou (%s); fica para o próximo aviso",
+                gp.token_curto(compra.purchase_token), exc,
+            )
+        else:
+            logger.warning("acknowledge de uma compra falhou (%s)", exc)
     else:
         compra.confirmacao_pendente = False
 
