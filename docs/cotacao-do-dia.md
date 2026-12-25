@@ -43,7 +43,12 @@ gasto em moeda estrangeira. Substitui a versão que consultava o Olinda
    `cotacoes_dia` (uma linha por moeda), então o segundo pedido do mesmo
    dia — da mesma moeda ou de outra — não chama o Banco Central. Um dia útil
    de 3 ou mais dias atrás que não teve arquivo vira uma linha de marca
-   (`moeda = '---'`, `venda` nula) e também não é consultado de novo.
+   (`moeda = '---'`, `venda` nula). A marca só é definitiva quando foi
+   gravada com o dia já tendo 7 dias ou mais (`criado_em` − `data` ≥
+   7 dias); aí sim ela não é consultada de novo. Mais nova que isso, cada
+   pedido tenta o arquivo daquele dia de novo uma vez: se ele vier, a marca
+   é apagada e as linhas do arquivo são gravadas; se o 404 se repetir, a
+   marca é regravada com `criado_em` novo.
 6. **Hoje (e os 2 dias antes) nunca são marcados como vazios.** O boletim
    pode sair mais tarde, ou o 404 pode ser passageiro. Sem ele, a rota
    devolve o último dia útil anterior e só lembra por 10 minutos, em
@@ -52,10 +57,12 @@ gasto em moeda estrangeira. Substitui a versão que consultava o Olinda
    a moeda (ou se não há arquivo nenhum nos 7 dias): `404`
    `{"error": "cotacao_indisponivel"}`. A taxa que arredondada a 6 casas
    daria zero também é `404`.
-8. **Fonte fora do ar.** Erro de rede, mais de 5 segundos, HTTP diferente
-   de 200/404, redirecionamento ou arquivo fora do formato: `503`
+8. **Fonte fora do ar.** Erro de rede, mais de 5 segundos numa fase do
+   `httpx`, HTTP diferente de 200/404, redirecionamento, arquivo fora do
+   formato ou prazo total de 12 segundos do pedido estourado: `503`
    `{"error": "banco_central_indisponivel"}`, e **nada** desta consulta é
-   gravado (nem a marca de um feriado visto antes da falha).
+   gravado (nem a marca de um feriado visto antes da falha, nem a renovação
+   do `criado_em` de uma marca já existente).
 
 ## Fonte
 
@@ -88,20 +95,29 @@ saem com 6 casas sem virar zero: em 17/12/2026, PYG `0.000918` e JPY
 ## Como a consulta roda
 
 - `services/cotacao_service.py` lê o banco, encerra a transação aberta
-  (commit) e só então chama o Banco Central com `httpx`, timeout de 5 s e
-  `follow_redirects=False` — a espera nunca segura transação nem trava no
-  MySQL.
+  (commit) e só então chama o Banco Central com `httpx`, timeout de 5 s por
+  fase e `follow_redirects=False` — a espera nunca segura transação nem
+  trava no MySQL. O pedido tem prazo total de 12 s
+  (`PRAZO_TOTAL_SEGUNDOS`), medido em relógio monotônico: antes de cada
+  chamada o timeout passado é o menor entre 5 s e o tempo restante, e o
+  relógio é conferido de novo quando ela volta; estourado o prazo, a
+  resposta é 503 e nada desta consulta é gravado.
 - A gravação usa o único `(data, moeda)` (`uix_cotacao_dia_data_moeda`)
   dentro de um savepoint: se dois pedidos iguais baixam o mesmo arquivo ao
   mesmo tempo, o segundo esbarra no índice, desfaz o savepoint e segue com a
-  taxa lida; fica uma linha só por moeda.
+  taxa lida; fica uma linha só por moeda. Quando o arquivo veio para um dia
+  que tinha marca, apagar a marca entra no mesmo savepoint — se outro pedido
+  gravou o arquivo antes, a remoção também é desfeita. O 404 repetido de
+  uma marca ainda não definitiva só renova o `criado_em` depois de a
+  consulta terminar sem falha da fonte.
 - Migration `e5b9d3a7c1f4` (tabela `cotacoes_dia`); o downgrade só apaga a
   tabela, que é um cache refeito pelos pedidos seguintes.
 
 ## Testes
 
-`Python/tests/test_cotacao_do_dia.py`, com o Banco Central trocado por um
-falso (sem rede). A amostra `Python/tests/fechamento_20261217.csv` é o
-arquivo real de 17/12/2026; os outros dias dos testes são ela com a data
-trocada. `Python/tests/test_cotacao.py` guarda o contrato legado que os
-apps publicados já leem.
+`Python/tests/test_cotacao_do_dia.py`, com o Banco Central e o relógio
+monotônico trocados por falsos (sem rede e sem espera real). A amostra
+`Python/tests/fechamento_20261217.csv` é o arquivo real de 17/12/2026; os
+outros dias dos testes são ela com a data trocada.
+`Python/tests/test_cotacao.py` guarda o contrato legado que os apps
+publicados já leem.

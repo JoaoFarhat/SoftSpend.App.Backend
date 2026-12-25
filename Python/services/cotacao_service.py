@@ -6,19 +6,21 @@ usada é a de venda. Cada arquivo baixado fica gravado em `cotacoes_dia`
 (todas as moedas dele), então um pedido repetido não volta ao Banco Central.
 
 A busca no Banco Central roda sem transação aberta no banco (o que estiver
-aberto é encerrado antes) e tem teto de 5 segundos, sem seguir
-redirecionamento. Se ela falhar, nada desta consulta é gravado.
+aberto é encerrado antes), tem teto de 5 segundos por fase do `httpx` e
+prazo total de 12 segundos por pedido, sem seguir redirecionamento. Se ela
+falhar ou o prazo estourar, nada desta consulta é gravado.
 """
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -30,9 +32,16 @@ logger = logging.getLogger(__name__)
 
 URL_FECHAMENTO = "https://www4.bcb.gov.br/Download/fechamento/{:%Y%m%d}.csv"
 TIMEOUT_SEGUNDOS = 5.0
+# O recuo pode baixar 6 arquivos; sem um teto do pedido inteiro, 5 s por
+# fase do httpx em cada um prenderia uma thread da API por meio minuto.
+PRAZO_TOTAL_SEGUNDOS = 12.0
 # Do dia pedido até o dia exatamente 7 dias antes (Carnaval com fim de
 # semana são 4 dias seguidos sem boletim).
 RECUO_MAXIMO_DIAS = 7
+# A marca de dia sem boletim só é definitiva quando já foi gravada com o
+# dia tendo 7 dias ou mais. Antes disso o 404 pode ter sido passageiro e o
+# arquivo ainda pode aparecer.
+IDADE_MARCA_DEFINITIVA = timedelta(days=7)
 # Mesmo limite do `data_local` do dia (±5 anos).
 ANTIGUIDADE_MAXIMA = timedelta(days=5 * 366)
 # Dia recente sem boletim (hoje e os 2 dias antes) nunca vira marca no
@@ -79,6 +88,16 @@ _hoje_sem_boletim: dict[date, datetime] = {}
 
 def _agora() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _agora_banco() -> datetime:
+    # `cotacoes_dia.criado_em` é UTC sem fuso, como no model.
+    return _agora().replace(tzinfo=None)
+
+
+def _relogio() -> float:
+    """Separado para o teste avançar o relógio sem mexer no `time` global."""
+    return time.monotonic()
 
 
 def _hoje() -> date:
@@ -168,12 +187,14 @@ def ler_fechamento(conteudo: bytes, dia: date) -> dict[str, Decimal]:
     return vendas
 
 
-def baixar_fechamento(dia: date) -> dict[str, Decimal] | None:
+def baixar_fechamento(
+    dia: date, timeout: float = TIMEOUT_SEGUNDOS
+) -> dict[str, Decimal] | None:
     """Arquivo de fechamento do dia; None se o Banco Central não tem (404)."""
     try:
         resposta = httpx.get(
             URL_FECHAMENTO.format(dia),
-            timeout=TIMEOUT_SEGUNDOS,
+            timeout=timeout,
             follow_redirects=False,
         )
     except httpx.HTTPError as exc:
@@ -194,29 +215,53 @@ def baixar_fechamento(dia: date) -> dict[str, Decimal] | None:
 # ------------------------------------------------------------ banco
 
 
-def _linhas_do_dia(db: Session, dia: date, moeda: str) -> dict[str, Decimal | None]:
-    linhas = db.execute(
-        select(CotacaoDia.moeda, CotacaoDia.venda).where(
+def _linhas_do_dia(db: Session, dia: date, moeda: str) -> dict[str, CotacaoDia]:
+    linhas = db.scalars(
+        select(CotacaoDia).where(
             CotacaoDia.data == dia,
             CotacaoDia.moeda.in_((moeda, MARCA_SEM_BOLETIM)),
         )
     ).all()
-    return {sigla: venda for sigla, venda in linhas}
+    return {linha.moeda: linha for linha in linhas}
 
 
-def _dia_gravado(db: Session, dia: date) -> bool:
+def _dia_com_arquivo(db: Session, dia: date) -> bool:
     return (
         db.execute(
-            select(CotacaoDia.id).where(CotacaoDia.data == dia).limit(1)
+            select(CotacaoDia.id)
+            .where(
+                CotacaoDia.data == dia,
+                CotacaoDia.moeda != MARCA_SEM_BOLETIM,
+            )
+            .limit(1)
         ).first()
         is not None
     )
 
 
-def _gravar(db: Session, linhas: list[CotacaoDia]) -> None:
-    """Grava um grupo de linhas; se outro pedido já gravou, fica com o dele."""
+def _marca_definitiva(marca: CotacaoDia) -> bool:
+    inicio_do_dia = datetime.combine(marca.data, datetime.min.time())
+    return marca.criado_em - inicio_do_dia >= IDADE_MARCA_DEFINITIVA
+
+
+def _gravar(
+    db: Session, linhas: list[CotacaoDia], apagar_marca_de: date | None = None
+) -> None:
+    """Grava um grupo de linhas; se outro pedido já gravou, fica com o dele.
+
+    A marca e as linhas do arquivo ficam no mesmo savepoint: se o índice
+    único acusar que outro pedido gravou o arquivo antes, o rollback do
+    savepoint também desfaz a remoção da marca.
+    """
     try:
         with db.begin_nested():
+            if apagar_marca_de is not None:
+                db.execute(
+                    delete(CotacaoDia).where(
+                        CotacaoDia.data == apagar_marca_de,
+                        CotacaoDia.moeda == MARCA_SEM_BOLETIM,
+                    )
+                )
             db.add_all(linhas)
             db.flush()
     except IntegrityError:
@@ -225,26 +270,64 @@ def _gravar(db: Session, linhas: list[CotacaoDia]) -> None:
     db.commit()
 
 
+def _regravar_marca(db: Session, dia: date) -> None:
+    """Renova o `criado_em` de uma marca que o Banco Central voltou a negar."""
+    db.execute(
+        update(CotacaoDia)
+        .where(
+            CotacaoDia.data == dia,
+            CotacaoDia.moeda == MARCA_SEM_BOLETIM,
+        )
+        .values(criado_em=_agora_banco())
+    )
+    db.commit()
+
+
 def _encerrar_transacao(db: Session) -> None:
-    # A busca no Banco Central leva até 5 s e não pode segurar transação
-    # (nem travas) aberta no MySQL enquanto espera.
+    # A espera do Banco Central não pode segurar transação (nem travas)
+    # aberta no MySQL.
     if db.in_transaction():
         db.commit()
 
 
 def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
-    marcas_pendentes: list[date] = []
+    inicio = _relogio()
+    # (dia, renovar): marca nova ou uma marca ainda não definitiva cujo 404
+    # se repetiu. Como nas outras falhas da fonte, nada disso é gravado se um
+    # download seguinte falhar ou o prazo total estourar.
+    marcas_pendentes: list[tuple[date, bool]] = []
+
+    def prazo_restante() -> float:
+        restante = PRAZO_TOTAL_SEGUNDOS - (_relogio() - inicio)
+        if restante <= 0:
+            logger.warning(
+                "Banco Central passou do prazo total de %s s",
+                PRAZO_TOTAL_SEGUNDOS,
+            )
+            raise BancoCentralIndisponivel()
+        return restante
 
     def gravar_marcas():
         # Uma por vez: a marca que outro pedido já gravou não leva as outras.
-        for dia_sem_boletim in marcas_pendentes:
-            _gravar(
-                db,
-                [CotacaoDia(data=dia_sem_boletim, moeda=MARCA_SEM_BOLETIM, venda=None)],
-            )
+        for dia_sem_boletim, renovar in marcas_pendentes:
+            if renovar:
+                _regravar_marca(db, dia_sem_boletim)
+            else:
+                _gravar(
+                    db,
+                    [
+                        CotacaoDia(
+                            data=dia_sem_boletim,
+                            moeda=MARCA_SEM_BOLETIM,
+                            venda=None,
+                            criado_em=_agora_banco(),
+                        )
+                    ],
+                )
         marcas_pendentes.clear()
 
     for passo in range(RECUO_MAXIMO_DIAS + 1):
+        prazo_restante()
         dia = pedida - timedelta(days=passo)
         if dia.weekday() >= 5:
             continue
@@ -252,24 +335,34 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
         gravadas = _linhas_do_dia(db, dia, moeda)
         if moeda in gravadas:
             gravar_marcas()
-            return _Achada(dia, gravadas[moeda])
-        if MARCA_SEM_BOLETIM in gravadas:
-            continue
-        if _dia_gravado(db, dia):
+            return _Achada(dia, gravadas[moeda].venda)
+
+        marca = gravadas.get(MARCA_SEM_BOLETIM)
+        if _dia_com_arquivo(db, dia):
             # O arquivo do dia já está aqui e não tem a moeda.
             gravar_marcas()
             raise CotacaoIndisponivel()
-        recente = dia >= hoje - timedelta(days=DIAS_SEM_MARCA)
-        if recente and _recente_ainda_sem_boletim(dia):
+        if marca is not None and _marca_definitiva(marca):
             continue
 
+        recente = dia >= hoje - timedelta(days=DIAS_SEM_MARCA)
+        if marca is None and recente and _recente_ainda_sem_boletim(dia):
+            continue
+
+        restante = prazo_restante()
         _encerrar_transacao(db)
-        vendas = baixar_fechamento(dia)
+        if restante < TIMEOUT_SEGUNDOS:
+            vendas = baixar_fechamento(dia, timeout=restante)
+        else:
+            vendas = baixar_fechamento(dia)
+        prazo_restante()
         if vendas is None:
-            if recente:
+            if marca is not None:
+                marcas_pendentes.append((dia, True))
+            elif recente:
                 _lembrar_recente_sem_boletim(dia)
             else:
-                marcas_pendentes.append(dia)
+                marcas_pendentes.append((dia, False))
             continue
 
         gravar_marcas()
@@ -279,6 +372,7 @@ def _buscar(db: Session, moeda: str, pedida: date, hoje: date) -> _Achada:
                 CotacaoDia(data=dia, moeda=sigla, venda=venda)
                 for sigla, venda in vendas.items()
             ],
+            apagar_marca_de=dia,
         )
         if moeda not in vendas:
             raise CotacaoIndisponivel()

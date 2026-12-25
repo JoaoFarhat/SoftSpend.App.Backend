@@ -250,15 +250,23 @@ Spec: `docs/cotacao-do-dia.md` (regras 1 a 8).
 - `services/cotacao_service.py`: começa na data pedida (padrão hoje em
   Brasília), pula sábado/domingo e recua até 7 dias. Lê `cotacoes_dia`
   primeiro; só baixa o que falta, **depois de encerrar a transação**
-  (commit), com `httpx`, 5 s e sem redirecionamento. Grava o arquivo
-  inteiro num savepoint (`IntegrityError` no único = outro pedido gravou
-  antes; segue). Dia útil sem arquivo de 3+ dias atrás vira linha
-  `moeda = '---'`; hoje e os 2 dias antes nunca são marcados (só 10 min em
-  memória, contra 404 passageiro ou boletim atrasado). Falha da fonte:
-  nada desta consulta é gravado.
-- Testes em `tests/test_cotacao_do_dia.py`, com Banco Central falso e a
-  amostra real `tests/fechamento_20261217.csv`; `tests/test_cotacao.py`
-  guarda o contrato legado que os apps publicados já leem.
+  (commit), com `httpx`, 5 s por fase e sem redirecionamento. O pedido tem
+  prazo total `PRAZO_TOTAL_SEGUNDOS` (12 s, relógio monotônico): antes de
+  cada download o timeout é o menor entre 5 s e o restante; ao voltar, o
+  relógio é conferido. Estourou: 503 e nada desta consulta é gravado.
+  Grava o arquivo inteiro num savepoint (`IntegrityError` no único = outro
+  pedido gravou antes; segue). Dia útil sem arquivo de 3+ dias atrás vira
+  linha `moeda = '---'`; hoje e os 2 dias antes nunca são marcados (só 10
+  min em memória, contra 404 passageiro ou boletim atrasado). A marca só é
+  definitiva quando foi gravada com o dia tendo 7+ dias (`criado_em` −
+  `data`); mais nova, é tentada de novo uma vez por pedido. Se o arquivo
+  vier, apagar a marca e gravar as linhas ficam no mesmo savepoint; se o
+  404 se repetir, o `criado_em` é renovado — mas só quando a consulta
+  termina sem falha da fonte nem estouro de prazo.
+- Testes em `tests/test_cotacao_do_dia.py`, com Banco Central e relógio
+  falsos e a amostra real `tests/fechamento_20261217.csv`;
+  `tests/test_cotacao.py` guarda o contrato legado que os apps publicados
+  já leem.
 
 ## Data do dia (servidor)
 
