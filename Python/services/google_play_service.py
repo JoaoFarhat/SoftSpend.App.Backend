@@ -346,9 +346,9 @@ class ClienteGoogle:
         if status in (400, 404, 410):
             return None
         if status != 200:
-            logger.warning(
-                "Google respondeu HTTP %s para a compra %s", status, token_curto(purchase_token)
-            )
+            # Sem o `token_curto`: o job diário (§9.6) passa por aqui e o log
+            # dele não leva nada da compra.
+            logger.warning("Google respondeu HTTP %s ao consultar uma compra", status)
             raise GoogleIndisponivel(f"HTTP {status}")
         try:
             corpo = json.loads(resposta)
