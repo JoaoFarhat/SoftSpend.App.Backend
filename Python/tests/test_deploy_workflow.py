@@ -197,16 +197,49 @@ def test_volta_automatica_roda_inteira_dentro_de_um_if():
     assert soltos == []
 
 
-def test_ramo_de_falha_mostra_journalctl_e_termina_em_exit_1():
+def test_ramo_de_falha_mostra_journalctl_e_sai_com_exit_1():
     job = _job_deploy()
     assert "sudo journalctl -u softspend -n 50 --no-pager" in job
     linhas = [l.strip() for l in job.splitlines() if l.strip()]
     i_exit = len(linhas) - 1 - linhas[::-1].index("exit 1")
-    assert all(l == "fi" for l in linhas[i_exit + 1 :])
-    # O exit 1 continua depois do ramo da volta: o job sai vermelho nos
+    assert linhas[i_exit + 1] == "fi"
+    # O exit 1 continua dentro do ramo da falha: o job sai vermelho nos
     # dois casos (volta ok ou falha).
     assert job.index('[ -z "$MIGROU" ]') < job.index("exit 1")
 
 
 def test_health_check_continua_na_url_local():
     assert "curl -fsS http://127.0.0.1:8000/health" in _job_deploy()
+
+
+def test_conferencia_dos_saldos_roda_depois_do_health_check_que_deu_certo():
+    linhas = _job_deploy().splitlines()
+    ocorrencias = [
+        i
+        for i, linha in enumerate(linhas)
+        if "python -m scripts.conferir_saldos --resumo" in linha
+    ]
+    assert len(ocorrencias) == 1
+    conferencia = ocorrencias[0]
+
+    exit_falha = max(
+        i for i, linha in enumerate(linhas) if linha.strip() == "exit 1"
+    )
+    fecha_health = next(
+        i
+        for i in range(exit_falha + 1, len(linhas))
+        if linhas[i].strip() == "fi"
+    )
+    assert exit_falha < fecha_health < conferencia
+
+
+def test_conferencia_dos_saldos_tem_timeout_e_nao_derruba_o_deploy():
+    comando = next(
+        linha.strip()
+        for linha in _job_deploy().splitlines()
+        if "python -m scripts.conferir_saldos --resumo" in linha
+    )
+    assert comando == (
+        "timeout 60 python -m scripts.conferir_saldos --resumo "
+        '|| echo "conferência dos saldos: divergência ou erro (o deploy segue)"'
+    )

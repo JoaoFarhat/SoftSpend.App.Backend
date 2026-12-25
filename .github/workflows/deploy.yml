@@ -214,3 +214,7 @@ jobs:
               fi
               exit 1
             fi
+
+            # Divergência ou erro vira aviso no log; nunca desfaz nem
+            # reprova um deploy cuja API já respondeu ao health check.
+            timeout 60 python -m scripts.conferir_saldos --resumo || echo "conferência dos saldos: divergência ou erro (o deploy segue)"

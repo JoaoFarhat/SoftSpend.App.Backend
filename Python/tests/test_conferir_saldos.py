@@ -5,6 +5,8 @@ script recebe a sessão de teste e a saída é lida pelo `capsys`. A viagem é
 montada pelas rotas, com gasto movido, gasto apagado e diária editada.
 """
 
+import re
+
 from sqlalchemy import event, func, select, text
 
 import models
@@ -94,10 +96,10 @@ def _viagem_consistente(client):
     return ciclo, dias
 
 
-def _rodar(ambiente) -> int:
+def _rodar(ambiente, argv=()) -> int:
     session = ambiente.sessionmaker()
     try:
-        return cs.main(sessao=session)
+        return cs.main(list(argv), sessao=session)
     finally:
         session.close()
 
@@ -208,19 +210,40 @@ def test_update_direto_sai_1_com_exatamente_os_dois_ids(ambiente, capsys):  # no
     assert _rodar(ambiente) == 1
 
     saida = capsys.readouterr().out
-    assert _linhas_divergencia(saida) == [
+    assert saida.splitlines() == [
         f"viagem id={ciclo['id']} "
         "gravado=52.25 esperado=45.00 diferenca=7.25",
         f"dia id={dias[0]['id']} "
         "gravado=146.50 esperado=150.00 diferenca=-3.50",
+        "viagens conferidas=1 divergentes=1",
+        "dias conferidos=3 divergentes=1",
     ]
-    assert "viagens conferidas=1 divergentes=1" in saida
-    assert "dias conferidos=3 divergentes=1" in saida
 
     # A saída identifica só a linha divergente; nada de dados da conta ou da viagem.
     assert TITULO_SIGILO not in saida
     assert EMAIL_USADO not in saida
     assert USER_A not in saida
+
+
+def test_resumo_update_direto_sai_1_com_os_dois_ids_sem_valores(ambiente, capsys):  # noqa: F811
+    client = ambiente.como(USER_A)
+    ciclo, dias = _viagem_consistente(client)
+
+    _corromper_total_e_saldo(ambiente, ciclo["id"], dias[0]["id"])
+
+    assert _rodar(ambiente, argv=["--resumo"]) == 1
+
+    saida = capsys.readouterr().out
+    assert saida.splitlines() == [
+        f"viagem id={ciclo['id']}",
+        f"dia id={dias[0]['id']}",
+        "viagens conferidas=1 divergentes=1",
+        "dias conferidos=3 divergentes=1",
+    ]
+    assert not re.search(r"\d+\.\d{2}", saida)
+    assert "gravado=" not in saida
+    assert "esperado=" not in saida
+    assert "diferenca=" not in saida
 
 
 def test_conferencia_nao_muda_contagem_nem_valores_do_banco(ambiente, capsys):  # noqa: F811
