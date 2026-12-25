@@ -399,7 +399,8 @@ def _inicio_servico() -> int | str | None:
 def conferir_timers(ambiente: dict, sessao, pasta: Path) -> Resultado:
     """Os timers diários (conciliação das assinaturas e backup) e o teste
     mensal de restauração ficam desligados quando o `setup.sh` rodou antes
-    das `APPLE_*`, do `backup.env` ou do `restore.cnf`; aqui isso vira
+    das `APPLE_*` (ou da `GOOGLE_PLAY_CREDENCIAIS`), do `backup.env` ou do
+    `restore.cnf`; aqui isso vira
     FALTA em vez de passar em silêncio."""
     nome = "timers"
     desligados = []
