@@ -178,6 +178,12 @@ class _Barreira:
     do InnoDB até o primeiro fazer commit). Por isso os casos com ordem fixa
     usam contas diferentes nos dois pedidos (dono e convidado).
 
+    Com `rotulo`, a comparação com `primeiro` em `get_user_ciclo_by_id` usa
+    o nome devolvido por ele em vez da conta. Serve para ordenar dois pedidos
+    da mesma conta (o PUT da viagem e a criação de dias são só do dono): a
+    função recebe `(user_id, kwargs)` da leitura com trava e devolve o nome
+    da operação.
+
     `travar_ciclo_por_id` não recebe a conta; com ordem fixa, `conta_por_id`
     diz de quem é essa trava (a nota do convidado, `_travar_gasto_comprovante`).
     """
@@ -187,11 +193,13 @@ class _Barreira:
         monkeypatch,
         primeiro: str | None = None,
         conta_por_id: str | None = None,
+        rotulo=None,
     ):
         from repositories import ciclo_repository
 
         self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
         self.primeiro = primeiro
+        self.rotulo = rotulo
         self._primeiro_travou = threading.Event()
         self._lock = threading.Lock()
         self._restantes = 0
@@ -203,9 +211,10 @@ class _Barreira:
         def get_user_ciclo_by_id(db, ciclo_id, user_id, para_atualizar=False, **kw):
             if not para_atualizar:
                 return original_get(db, ciclo_id, user_id, **kw)
+            quem = self.rotulo(user_id, kw) if self.rotulo is not None else user_id
             return self._na_vez(
                 lambda: original_get(db, ciclo_id, user_id, para_atualizar=True, **kw),
-                user_id,
+                quem,
             )
 
         def travar_ciclo_por_id(db, ciclo_id):
@@ -895,6 +904,129 @@ def test_editar_a_viagem_enquanto_um_gasto_e_lancado(api, monkeypatch, primeiro)
     gasto_total, saldos = _confere_contas(api, v["ciclo"])
     assert gasto_total == Decimal("30.00")
     assert saldos == {dia_a: Decimal("120.00"), dia_b: Decimal("150.00")}
+
+
+def _operacao_da_trava_da_viagem(_user_id, kwargs):
+    """PUT da viagem = `editar`; criação de dias = `criar`."""
+    return "criar" if kwargs.get("carregar_viagem") is False else "editar"
+
+
+def _corpo_viagem_com_diaria_150() -> dict:
+    return {
+        "valor_total": "1050.00",
+        "periodo": "01/11/2026 a 07/11/2026",
+        "diaria": "150.00",
+        "titulo": "Viagem das travas",
+    }
+
+
+@pytest.mark.parametrize("primeiro", ["editar", "criar"])
+def test_editar_a_diaria_enquanto_um_dia_e_criado(api, monkeypatch, primeiro):
+    """`PUT /ciclos/{id}` (diária 100 → 150) junto com `POST .../dias`.
+
+    Os dois pedidos são só do dono, então a mesma conta faz os dois e a
+    barreira distingue as operações pelo `carregar_viagem` da trava. Se o
+    POST entra primeiro, o dia novo nasce com saldo 100 e o PUT o ajusta
+    para 150; se o PUT entra primeiro, a leitura com trava já vê a diária
+    nova e o dia nasce com 150. No fim, o dia antigo e o novo têm o saldo
+    da diária nova.
+    """
+    dono = api.usuario("dono")
+    v = _viagem(api, dono, dias=1)
+    dia_velho = v["dias"][0]
+    corpo_dia = {
+        "client_id": f"dia-{uuid.uuid4().hex[:12]}",
+        "data": "2026-11-02T03:00:00Z",
+    }
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=primeiro,
+        rotulo=_operacao_da_trava_da_viagem,
+    )
+
+    editar, criar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).put(
+            f"/ciclos/{v['ciclo']}", json=_corpo_viagem_com_diaria_150()
+        ),
+        lambda: api.como(dono).post(
+            f"/ciclos/{v['ciclo']}/dias", json=corpo_dia
+        ),
+    )
+
+    assert editar.status_code == 200, editar.text
+    assert criar.status_code == 200, criar.text
+    criado = criar.json()
+    saldo_na_criacao = (
+        Decimal("100.00") if primeiro == "criar" else Decimal("150.00")
+    )
+    assert Decimal(str(criado["saldo"])) == saldo_na_criacao
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("0.00")
+    assert saldos == {
+        dia_velho: Decimal("150.00"),
+        criado["id"]: Decimal("150.00"),
+    }
+
+
+@pytest.mark.parametrize("primeiro", ["editar", "criar"])
+def test_editar_a_diaria_enquanto_dois_dias_sao_criados_em_lote(
+    api, monkeypatch, primeiro
+):
+    """`PUT /ciclos/{id}` (diária 100 → 150) junto com `POST .../dias/lote`.
+
+    Mesma corrida do dia único, com dois dias no lote. Cada um nasce com a
+    diária que valia na criação (100 se o lote entra primeiro, 150 se vem
+    depois do PUT) e é ajustado quando o PUT vem depois: no fim, os três
+    dias têm o saldo da diária nova.
+    """
+    dono = api.usuario("dono")
+    v = _viagem(api, dono, dias=1)
+    dia_velho = v["dias"][0]
+    corpo_lote = [
+        {
+            "client_id": f"dia-{uuid.uuid4().hex[:12]}",
+            "data": "2026-11-02T03:00:00Z",
+        },
+        {
+            "client_id": f"dia-{uuid.uuid4().hex[:12]}",
+            "data": "2026-11-03T03:00:00Z",
+        },
+    ]
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=primeiro,
+        rotulo=_operacao_da_trava_da_viagem,
+    )
+
+    editar, criar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).put(
+            f"/ciclos/{v['ciclo']}", json=_corpo_viagem_com_diaria_150()
+        ),
+        lambda: api.como(dono).post(
+            f"/ciclos/{v['ciclo']}/dias/lote", json=corpo_lote
+        ),
+    )
+
+    assert editar.status_code == 200, editar.text
+    assert criar.status_code == 200, criar.text
+    criados = criar.json()
+    assert len(criados) == 2
+    saldo_na_criacao = (
+        Decimal("100.00") if primeiro == "criar" else Decimal("150.00")
+    )
+    assert [Decimal(str(dia["saldo"])) for dia in criados] == [
+        saldo_na_criacao,
+        saldo_na_criacao,
+    ]
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("0.00")
+    assert saldos == {
+        dia_velho: Decimal("150.00"),
+        criados[0]["id"]: Decimal("150.00"),
+        criados[1]["id"]: Decimal("150.00"),
+    }
 
 
 def _participantes(api: _Api, ciclo_id: int) -> list[str]:
