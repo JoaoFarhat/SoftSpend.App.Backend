@@ -11,6 +11,8 @@ Separado do repositório do app iOS em 06/12/2026, com o histórico do `Python/`
 cd Python && python3 -m pip install -r requirements-dev.txt
 # REFRESH_TOKEN_SECRET_KEY precisa estar exportada para os testes passarem.
 cd Python && SECRET_KEY="..." REFRESH_TOKEN_SECRET_KEY="..." pytest -q
+# Atalho multiplataforma com chaves falsas de teste; argumentos vão para o pytest.
+cd Python && python scripts/rodar_testes.py
 cd Python && SECRET_KEY="..." REFRESH_TOKEN_SECRET_KEY="..." python3 -c "import main; print(len(main.app.routes))"
 ```
 

@@ -8,8 +8,24 @@ import models
 from repositories import ciclo_repository, dia_repository, gasto_repository
 
 
-def buscar_por_email(db: Session, email: str) -> models.User | None:
-    return db.query(models.User).filter(models.User.email == email).first()
+ERRO_EMAIL_JA_CADASTRADO = "email_in_use"
+
+
+class EmailJaCadastrado(ValueError):
+    """O e-mail do cadastro ja tem conta: a rota responde `409 email_in_use`
+    para o app oferecer "Entrar" em vez de um erro generico."""
+
+    def __init__(self):
+        super().__init__(ERRO_EMAIL_JA_CADASTRADO)
+
+
+def buscar_por_email(
+    db: Session, email: str, para_atualizar: bool = False
+) -> models.User | None:
+    query = db.query(models.User).filter(models.User.email == email)
+    if para_atualizar:
+        query = query.with_for_update()
+    return query.first()
 
 
 def buscar_por_username(db: Session, username: str) -> models.User | None:
@@ -22,14 +38,19 @@ def buscar_por_id(db: Session, user_id: str) -> models.User | None:
 
 def criar_usuario(db: Session, usuario: models.User) -> models.User:
     try:
-        # Corrida no cadastro: dois pedidos iguais passam juntos na conferencia
-        # de email/username e o segundo esbarra no unique so no flush. O
-        # savepoint faz o erro desfazer apenas este insert, sem quebrar a
-        # sessao (sem savepoint, a transacao toda ficaria em estado falho).
+        # Corrida no cadastro: dois pedidos passam juntos na conferencia de
+        # email/username e o segundo esbarra no unique so no flush. O savepoint
+        # faz o erro desfazer apenas este insert, sem quebrar a sessao (sem
+        # savepoint, a transacao toda ficaria em estado falho).
         with db.begin_nested():
             db.add(usuario)
             db.flush()
     except IntegrityError:
+        # Em REPEATABLE READ a leitura comum segue na foto anterior ao outro
+        # cadastro; a leitura com trava vê a linha já comitada e distingue a
+        # colisão de e-mail (409) da de username (400).
+        if buscar_por_email(db, usuario.email, para_atualizar=True):
+            raise EmailJaCadastrado()
         raise ValueError("Este e-mail ou nome de usuário já está cadastrado.")
     db.refresh(usuario)
     return usuario

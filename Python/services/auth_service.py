@@ -12,6 +12,10 @@ import uuid
 import models
 from database import transacional, unidade_de_trabalho
 from repositories import auth_repository
+from repositories.auth_repository import (
+    EmailJaCadastrado,
+    ERRO_EMAIL_JA_CADASTRADO,
+)
 from dtos.auth import RegisterRequest, LoginRequest
 
 logger = logging.getLogger(__name__)
@@ -111,17 +115,6 @@ def iniciar_sessao(db: Session, user_id: str) -> tuple[str, str]:
     access_token = criar_access_token(user_id, session_id)
     refresh_token = criar_refresh_token(db, user_id, session_id)
     return access_token, refresh_token
-
-
-ERRO_EMAIL_JA_CADASTRADO = "email_in_use"
-
-
-class EmailJaCadastrado(ValueError):
-    """O e-mail do cadastro ja tem conta: a rota responde `409 email_in_use`
-    para o app oferecer "Entrar" em vez de um erro generico."""
-
-    def __init__(self):
-        super().__init__(ERRO_EMAIL_JA_CADASTRADO)
 
 
 @transacional
