@@ -2,7 +2,7 @@
 
 Uso, de dentro de `Python/` (na EC2, com o `.env` do serviço):
 
-    python -m scripts.conferir_saldos
+    python -m scripts.conferir_saldos [--resumo]
 
 O banco é o mesmo da API, montado pelo `database.py` a partir do `.env`. O
 script faz só duas consultas agregadas (`GROUP BY`), sem `FOR UPDATE`, sem
@@ -13,15 +13,17 @@ gravar nada e sem `commit`:
 2. `dias.saldo` precisa ser `ciclos.diaria` menos a soma dos gastos daquele
    dia.
 
-Cada divergência vira uma linha
+Sem `--resumo`, cada divergência vira uma linha
 `viagem id=... gravado=... esperado=... diferenca=...` ou
 `dia id=... gravado=... esperado=... diferenca=...`; `diferenca` é
-`gravado - esperado`. A saída nunca traz título, e-mail ou id de conta. Ao
-final imprime as contagens de viagens e dias conferidos e divergentes. Sai 0
-sem divergência e 1 com alguma. Não corrige nada: correção, se aparecer caso,
-é outra tarefa.
+`gravado - esperado`. Com `--resumo`, a linha da divergência é só
+`viagem id=...` ou `dia id=...`, sem valores. Nos dois modos, a saída nunca
+traz título, e-mail ou id de conta. Ao final imprime as contagens de viagens
+e dias conferidos e divergentes. Sai 0 sem divergência e 1 com alguma. Não
+corrige nada: correção, se aparecer caso, é outra tarefa.
 """
 
+import argparse
 import sys
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
@@ -153,8 +155,15 @@ def _linha_divergencia(divergencia: Divergencia) -> str:
     )
 
 
-def linhas_do_resumo(resumo: Resumo) -> list[str]:
-    linhas = [_linha_divergencia(d) for d in resumo.divergencias]
+def _linha_divergencia_resumida(divergencia: Divergencia) -> str:
+    return f"{divergencia.tipo} id={divergencia.id}"
+
+
+def linhas_do_resumo(resumo: Resumo, *, apenas_resumo: bool = False) -> list[str]:
+    if apenas_resumo:
+        linhas = [_linha_divergencia_resumida(d) for d in resumo.divergencias]
+    else:
+        linhas = [_linha_divergencia(d) for d in resumo.divergencias]
     linhas.append(
         "viagens "
         f"conferidas={resumo.viagens_conferidas} "
@@ -168,12 +177,26 @@ def linhas_do_resumo(resumo: Resumo) -> list[str]:
     return linhas
 
 
-def main(sessao=None) -> int:
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.conferir_saldos",
+        description="Confere os saldos gravados sem corrigir nada.",
+    )
+    parser.add_argument(
+        "--resumo",
+        action="store_true",
+        help="imprime só as contagens e, por divergência, o tipo e o id",
+    )
+    return parser
+
+
+def main(argv=None, *, sessao=None) -> int:
     """Confere o banco e imprime o resumo.
 
     `sessao` existe para os testes; em uso real vem de `database.SessionLocal`,
     no banco apontado pelo `.env`.
     """
+    args = _parser().parse_args(argv)
     load_dotenv()
     sessao_propria = sessao is None
     if sessao is None:
@@ -186,7 +209,7 @@ def main(sessao=None) -> int:
         if sessao_propria:
             sessao.close()
 
-    for linha in linhas_do_resumo(resumo):
+    for linha in linhas_do_resumo(resumo, apenas_resumo=args.resumo):
         print(linha)
     return 1 if resumo.tem_divergencia else 0
 

@@ -3,9 +3,10 @@
 `auth_service.registrar` confere se o e-mail e o usuário já existem e depois
 grava. Na corrida real, os dois pedidos passam juntos na conferência e o
 segundo esbarra no `unique` de `users.email`/`users.username` só no `flush`
-de `criar_usuario` — e o `IntegrityError` virava 500. Aqui a corrida é
-simulada fazendo as buscas do repositório devolverem `None`: a resposta
-precisa ser 400 e a sessão do banco seguir usável.
+de `criar_usuario`. Aqui a corrida é simulada escondendo o cadastro já
+gravado das leituras comuns, como na foto do REPEATABLE READ: colisão de
+e-mail responde 409 `email_in_use`, colisão só de usuário segue 400, e a
+sessão do banco segue usável.
 """
 
 import importlib
@@ -19,6 +20,9 @@ from sqlalchemy.orm import sessionmaker
 import models
 
 SENHA = "Senha123!"
+EMAIL_EXISTENTE = "teste@example.com"
+USERNAME_EXISTENTE = "usuario_teste"
+ERRO_USERNAME_REPETIDO = "Este e-mail ou nome de usuário já está cadastrado."
 
 
 def _app(monkeypatch):
@@ -72,69 +76,111 @@ def _auth_repository():
     return sys.modules["dependencies"].auth_service.auth_repository
 
 
-def test_cadastro_em_corrida_devolve_400_e_sessao_segue_usavel(
-    client, monkeypatch
-):
-    resp = client.post(
+def _cadastrar(client, username, email, nome="Teste"):
+    return client.post(
         "/auth/register",
         json={
-            "nome": "Teste",
-            "username": "usuario_teste",
-            "email": "teste@example.com",
+            "nome": nome,
+            "username": username,
+            "email": email,
             "senha": SENHA,
         },
     )
-    assert resp.status_code == 200, resp.text
 
-    # Simula a corrida: a conferência do segundo pedido não enxerga o
-    # cadastro que o primeiro ainda não comitou.
+
+def _simular_corrida(monkeypatch):
     auth_repository = _auth_repository()
     original_email = auth_repository.buscar_por_email
     original_username = auth_repository.buscar_por_username
+
+    def email_invisivel_na_corrida(db, email, *args, **kwargs):
+        com_trava = kwargs.get("para_atualizar", args[0] if args else False)
+        if email == EMAIL_EXISTENTE and not com_trava:
+            return None
+        return original_email(db, email, *args, **kwargs)
+
+    def username_invisivel_na_corrida(db, username, *args, **kwargs):
+        if username == USERNAME_EXISTENTE:
+            return None
+        return original_username(db, username, *args, **kwargs)
+
+    # A foto do REPEATABLE READ não vê o cadastro que o outro pedido gravou
+    # depois dela; só a releitura com trava vê. Por isso o e-mail já gravado
+    # some nas leituras comuns, mas aparece quando `para_atualizar` é passado.
     monkeypatch.setattr(
-        auth_repository, "buscar_por_email", lambda *a, **k: None
+        auth_repository, "buscar_por_email", email_invisivel_na_corrida
     )
     monkeypatch.setattr(
-        auth_repository, "buscar_por_username", lambda *a, **k: None
+        auth_repository, "buscar_por_username", username_invisivel_na_corrida
     )
 
-    repetido = client.post(
-        "/auth/register",
-        json={
-            "nome": "Teste",
-            "username": "usuario_teste",
-            "email": "teste@example.com",
-            "senha": SENHA,
-        },
-    )
-    assert repetido.status_code == 400, repetido.text
-    assert repetido.json()["error"] == (
-        "Este e-mail ou nome de usuário já está cadastrado."
-    )
 
+def _contar_usuarios(client):
     db = client.SessionLocal()
     try:
-        assert db.query(models.User).count() == 1
+        return db.query(models.User).count()
     finally:
         db.close()
+
+
+def _conferir_corrida(
+    client, monkeypatch, username, email, status_esperado, erro_esperado
+):
+    primeiro = _cadastrar(client, USERNAME_EXISTENTE, EMAIL_EXISTENTE)
+    assert primeiro.status_code == 200, primeiro.text
+
+    _simular_corrida(monkeypatch)
+    repetido = _cadastrar(client, username, email)
+
+    assert repetido.status_code == status_esperado, repetido.text
+    corpo = repetido.json()
+    assert corpo["error"] == erro_esperado
+    assert corpo["request_id"]
+    assert _contar_usuarios(client) == 1
 
     # A sessão do banco não ficou envenenada pelo IntegrityError: um
     # cadastro novo com outros dados funciona na sequência.
-    monkeypatch.setattr(auth_repository, "buscar_por_email", original_email)
-    monkeypatch.setattr(auth_repository, "buscar_por_username", original_username)
-    outro = client.post(
-        "/auth/register",
-        json={
-            "nome": "Outro",
-            "username": "outro_usuario",
-            "email": "outro@example.com",
-            "senha": SENHA,
-        },
+    outro = _cadastrar(
+        client, "outro_usuario", "outro@example.com", nome="Outro"
     )
     assert outro.status_code == 200, outro.text
+    assert _contar_usuarios(client) == 2
 
-    db = client.SessionLocal()
-    try:
-        assert db.query(models.User).count() == 2
-    finally:
-        db.close()
+
+def test_corrida_com_email_e_username_repetidos_devolve_409_e_sessao_segue_usavel(
+    client, monkeypatch
+):
+    _conferir_corrida(
+        client,
+        monkeypatch,
+        username=USERNAME_EXISTENTE,
+        email=EMAIL_EXISTENTE,
+        status_esperado=409,
+        erro_esperado="email_in_use",
+    )
+
+
+def test_corrida_com_email_repetido_devolve_409_e_sessao_segue_usavel(
+    client, monkeypatch
+):
+    _conferir_corrida(
+        client,
+        monkeypatch,
+        username="username_diferente",
+        email=EMAIL_EXISTENTE,
+        status_esperado=409,
+        erro_esperado="email_in_use",
+    )
+
+
+def test_corrida_com_username_repetido_devolve_400_e_sessao_segue_usavel(
+    client, monkeypatch
+):
+    _conferir_corrida(
+        client,
+        monkeypatch,
+        username=USERNAME_EXISTENTE,
+        email="diferente@example.com",
+        status_esperado=400,
+        erro_esperado=ERRO_USERNAME_REPETIDO,
+    )

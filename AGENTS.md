@@ -11,6 +11,8 @@ Separado do repositório do app iOS em 06/12/2026, com o histórico do `Python/`
 cd Python && python3 -m pip install -r requirements-dev.txt
 # REFRESH_TOKEN_SECRET_KEY precisa estar exportada para os testes passarem.
 cd Python && SECRET_KEY="..." REFRESH_TOKEN_SECRET_KEY="..." pytest -q
+# Atalho multiplataforma com chaves falsas de teste; argumentos vão para o pytest.
+cd Python && python scripts/rodar_testes.py
 cd Python && SECRET_KEY="..." REFRESH_TOKEN_SECRET_KEY="..." python3 -c "import main; print(len(main.app.routes))"
 ```
 
@@ -834,6 +836,11 @@ expirado. Assim:
   a rotação);
 - a rotação normal não derruba requisições em voo (o token antigo segue válido);
 - tokens sem `sid` (emitidos antes dessa regra) seguem aceitos até expirar.
+
+Refresh e logout travam primeiro a linha do token apresentado (`SELECT ... FOR
+UPDATE`) e só depois mexem na sessão. A corrida dos dois serializa nessa linha;
+sem a trava do logout, ele só travava ao varrer a sessão, na ordem contrária do
+refresh, e o MySQL podia responder deadlock 1213.
 
 Custo: uma consulta indexada em `refresh_tokens.session_id` por requisição autenticada.
 
