@@ -1316,37 +1316,57 @@ class _BarreiraAuth:
         self._operacao = threading.local()
 
         original_buscar = auth_repository.buscar_refresh_token_por_hash
+        original_revogar = auth_repository.revogar_sessao
         original_refresh = auth_service.refresh_access_token
         original_logout = auth_service.logout
+
+        def na_vez_da_operacao(operacao, travar):
+            # Uma operação entra na disputa uma vez só. No código corrigido é
+            # o SELECT FOR UPDATE do token; se o logout perder essa trava de
+            # novo, a entrada dele volta a ser o UPDATE que revoga a sessão.
+            if getattr(self._operacao, "entrou", False):
+                return travar()
+            self._operacao.entrou = True
+            return self._na_vez(operacao, travar)
 
         def buscar_refresh_token_por_hash(db, token_hash, para_update=False):
             if not para_update:
                 return original_buscar(db, token_hash)
             operacao = getattr(self._operacao, "nome", None) or "refresh"
-            return self._na_vez(
+            return na_vez_da_operacao(
                 operacao,
                 lambda: original_buscar(db, token_hash, para_update=True),
             )
 
+        def revogar_sessao(db, session_id):
+            return na_vez_da_operacao(
+                "logout", lambda: original_revogar(db, session_id)
+            )
+
         def refresh_access_token(*args, **kwargs):
             self._operacao.nome = "refresh"
+            self._operacao.entrou = False
             try:
                 return original_refresh(*args, **kwargs)
             finally:
                 self._operacao.nome = None
+                self._operacao.entrou = False
 
         def logout(*args, **kwargs):
             self._operacao.nome = "logout"
+            self._operacao.entrou = False
             try:
                 return original_logout(*args, **kwargs)
             finally:
                 self._operacao.nome = None
+                self._operacao.entrou = False
 
         monkeypatch.setattr(
             auth_repository,
             "buscar_refresh_token_por_hash",
             buscar_refresh_token_por_hash,
         )
+        monkeypatch.setattr(auth_repository, "revogar_sessao", revogar_sessao)
         monkeypatch.setattr(
             auth_service, "refresh_access_token", refresh_access_token
         )
@@ -1523,8 +1543,9 @@ def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
     Com o refresh primeiro, o token original é posto no UUID v4 máximo: no
     índice de `session_id`, qualquer UUID v4 novo entra no gap anterior ao
     original. Essa é uma ordenação possível em produção (os UUIDs são
-    aleatórios) e deixa a corrida determinística — sem isso o resultado
-    depende do sorteio dos dois UUIDs.
+    aleatórios) e foi a que expôs o deadlock; mantê-la recria a condição mais
+    desfavorável se o logout voltar a disputar a sessão sem antes travar o
+    token, em vez de depender do sorteio dos dois UUIDs.
     """
     monkeypatch.delenv("REFRESH_REUSE_GRACE_SECONDS", raising=False)
     user_id, email = _usuario_com_senha(api, "refresh", "Senha123!")
