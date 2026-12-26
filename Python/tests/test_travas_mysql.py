@@ -23,9 +23,11 @@ dos gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os
 gastos dele, pela mesma conta do `scripts/conferir_saldos.py`
 (`_confere_contas`). Depois ficam os casos do "Esqueci minha senha": a
 contagem atômica das tentativas e o uso único do código também só existem de
-verdade com o InnoDB pondo os pedidos lado a lado. Ao final, os casos de
+verdade com o InnoDB pondo os pedidos lado a lado, e os casos de
 refresh/logout conferem a rotação do refresh token com dois pedidos realmente
-simultâneos.
+simultâneos. Ao final ficam as primeiras gravações que dependem de
+"insert, `IntegrityError` e releitura": primeira consulta da assinatura,
+fatura importada e cadastro.
 """
 
 import importlib
@@ -1771,3 +1773,233 @@ def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
             _refresh(api, user_id, refresh.json()["refresh_token"]).status_code
             == 401
         )
+
+
+# -------------------------------------- insert, IntegrityError e releitura
+#
+# Os três casos abaixo não têm uma linha pré-existente para travar. A corrida
+# depende de as duas transações tirarem a foto do REPEATABLE READ antes de
+# qualquer commit: a barreira fica depois da primeira leitura (que devolveu
+# "não existe"), segurando o pedido ali até o outro também ter lido. Só então
+# os dois partem para o insert.
+
+
+def _barreira_depois_da_leitura(monkeypatch, modulo, nome: str, total: int = 2):
+    """Alinha as `total` primeiras chamadas depois da leitura original.
+
+    Diferente de `_barreira_em` (que espera antes de chamar a função), aqui a
+    consulta já rodou quando os pedidos se esperam: as duas fotos do
+    REPEATABLE READ foram tiradas antes de qualquer insert. As chamadas
+    seguintes — a releitura com `FOR UPDATE` depois do `IntegrityError`, por
+    exemplo — passam direto.
+    """
+    original = getattr(modulo, nome)
+    barreira = threading.Barrier(total, timeout=ESPERA_BARREIRA)
+    trava = threading.Lock()
+    alinhadas = [0]
+
+    def com_barreira(*args, **kwargs):
+        resultado = original(*args, **kwargs)
+        with trava:
+            segurar = alinhadas[0] < total
+            if segurar:
+                alinhadas[0] += 1
+        if segurar:
+            barreira.wait()
+        return resultado
+
+    monkeypatch.setattr(modulo, nome, com_barreira)
+    return barreira, alinhadas
+
+
+def test_primeiras_consultas_da_assinatura_ao_mesmo_tempo(api, monkeypatch):
+    """Dois `GET /api/assinatura` de uma conta sem linha: um token só.
+
+    As duas primeiras buscas devolvem vazio na foto antiga do REPEATABLE
+    READ. Uma gravação vence o unique de `user_id`; a outra recebe
+    `IntegrityError` e releê com trava, devolvendo o mesmo
+    `app_account_token` em vez de criar outro.
+    """
+    from services import assinatura_service
+
+    user_id = api.usuario("assinatura")
+    barreira, alinhadas = _barreira_depois_da_leitura(
+        monkeypatch, assinatura_service, "buscar"
+    )
+
+    respostas = _em_paralelo(
+        [
+            lambda: api.como(user_id).get("/api/assinatura"),
+            lambda: api.como(user_id).get("/api/assinatura"),
+        ],
+        prazo=PRAZO_CASO,
+    )
+
+    assert not barreira.broken, "um dos pedidos não fez a primeira busca"
+    assert alinhadas[0] == 2
+    assert [resposta.status_code for resposta in respostas] == [200, 200], [
+        resposta.text for resposta in respostas
+    ]
+    tokens = [resposta.json()["app_account_token"] for resposta in respostas]
+    assert tokens[0] == tokens[1]
+
+    with api.engine.connect() as conexao:
+        gravados = list(
+            conexao.execute(
+                text(
+                    "SELECT app_account_token FROM assinaturas "
+                    "WHERE user_id = :id"
+                ),
+                {"id": user_id},
+            ).scalars()
+        )
+    assert gravados == [tokens[0]]
+
+
+def test_mesma_fatura_importada_gravada_ao_mesmo_tempo(api, monkeypatch):
+    """Dois `POST /api/faturas` iguais: um cartão, uma fatura e 3 compras.
+
+    A fatura tem 3 compras, duas idênticas no mesmo dia (a ordem entre
+    iguais entra no `transaction_id`). As duas buscas pelo cartão acontecem
+    antes de qualquer commit; quem perde o unique refaz a gravação uma vez e
+    enxerga o que o vencedor gravou. Uma resposta 409 com "tente de novo"
+    também é aceita: ela é o conflito previsto quando a refaz esbarra de
+    novo, e a gravação pode ser repetida pelo cliente.
+    """
+    from services import fatura_service
+
+    user_id = api.usuario("fatura")
+    corpo = {
+        "emissor": "Banco Teste",
+        "final_cartao": "1234",
+        "vencimento": "2026-10-20",
+        "total_fatura": "200.00",
+        "compras": [
+            {
+                "indice": 0,
+                "data": "2026-10-02",
+                "descricao": "SUPERMERCADO X",
+                "valor": "100.00",
+            },
+            {
+                "indice": 1,
+                "data": "2026-10-03",
+                "descricao": "PADARIA Y",
+                "valor": "50.00",
+            },
+            {
+                "indice": 2,
+                "data": "2026-10-03",
+                "descricao": "PADARIA Y",
+                "valor": "50.00",
+            },
+        ],
+    }
+    barreira, alinhadas = _barreira_depois_da_leitura(
+        monkeypatch, fatura_service, "_buscar_cartao"
+    )
+
+    respostas = _em_paralelo(
+        [
+            lambda: api.como(user_id).post("/api/faturas", json=corpo),
+            lambda: api.como(user_id).post("/api/faturas", json=corpo),
+        ],
+        prazo=PRAZO_CASO,
+    )
+
+    assert not barreira.broken, "um dos pedidos não buscou o cartão"
+    assert alinhadas[0] == 2
+    assert sorted(resposta.status_code for resposta in respostas) in (
+        [200, 200],
+        [200, 409],
+    ), [resposta.text for resposta in respostas]
+    for resposta in respostas:
+        if resposta.status_code == 409:
+            assert "tente de novo" in resposta.json()["error"]
+
+    boas = [resposta.json() for resposta in respostas if resposta.status_code == 200]
+    assert boas
+    assert len({corpo_resposta["id"] for corpo_resposta in boas}) == 1
+    for corpo_resposta in boas:
+        assert len(corpo_resposta["transacoes"]) == 3
+
+    with api.engine.connect() as conexao:
+        contagens = conexao.execute(
+            text(
+                "SELECT "
+                "(SELECT COUNT(*) FROM credit_card_accounts "
+                " WHERE user_id = :id AND origem = 'FATURA'), "
+                "(SELECT COUNT(*) FROM credit_card_bills WHERE user_id = :id), "
+                "(SELECT COUNT(*) FROM credit_card_transactions WHERE user_id = :id), "
+                "(SELECT COUNT(DISTINCT transaction_id) FROM credit_card_transactions "
+                " WHERE user_id = :id)"
+            ),
+            {"id": user_id},
+        ).one()
+    assert tuple(contagens) == (1, 1, 3, 3)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "cadastro em corrida responde 400 genérico: o IntegrityError do "
+        "unique de e-mail vira ValueError antes de virar 409 email_in_use"
+    ),
+)
+def test_dois_cadastros_com_o_mesmo_email_ao_mesmo_tempo(api, monkeypatch):
+    """Dois `POST /auth/register` com o mesmo e-mail: um 200 e um 409.
+
+    Os usuários são diferentes de propósito: o único conflito possível é o
+    e-mail, então o perdedor da corrida precisa responder `409 email_in_use`
+    (não o 400 genérico de "e-mail ou nome de usuário").
+    """
+    from repositories import auth_repository
+
+    marca = uuid.uuid4().hex[:10]
+    email = f"cadastro-corrida-{marca}@example.com"
+    usernames = [f"cad_a_{marca}", f"cad_b_{marca}"]
+
+    def cadastrar(username: str):
+        return api.como("cadastro").post(
+            "/auth/register",
+            json={
+                "nome": "Cadastro",
+                "username": username,
+                "email": email,
+                "senha": "Senha123!",
+            },
+        )
+
+    try:
+        barreira, alinhadas = _barreira_depois_da_leitura(
+            monkeypatch, auth_repository, "buscar_por_email"
+        )
+
+        respostas = _em_paralelo(
+            [lambda: cadastrar(usernames[0]), lambda: cadastrar(usernames[1])],
+            prazo=PRAZO_CASO,
+        )
+
+        assert not barreira.broken, "um dos pedidos não buscou o e-mail"
+        assert alinhadas[0] == 2
+        assert sorted(resposta.status_code for resposta in respostas) == [200, 409], [
+            resposta.text for resposta in respostas
+        ]
+        recusado = next(
+            resposta for resposta in respostas if resposta.status_code == 409
+        )
+        assert recusado.json()["error"] == "email_in_use"
+
+        with api.engine.connect() as conexao:
+            contas = conexao.execute(
+                text("SELECT COUNT(*) FROM users WHERE email = :email"),
+                {"email": email},
+            ).scalar_one()
+        assert contas == 1
+    finally:
+        # O cadastro nasceu neste caso e não é rastreado por `api.usuario`;
+        # apagar a conta leva os refresh tokens dela pela cascata da FK.
+        with api.engine.begin() as conexao:
+            conexao.execute(
+                text("DELETE FROM users WHERE email = :email"), {"email": email}
+            )
