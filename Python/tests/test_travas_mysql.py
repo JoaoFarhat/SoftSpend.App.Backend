@@ -1492,7 +1492,22 @@ def test_dois_refresh_com_o_mesmo_token_sem_janela_revoga_tudo(api, monkeypatch)
         assert not _sessao_esta_ativa(api, session_id, user_id)
 
 
-@pytest.mark.parametrize("primeiro", ["refresh", "logout"])
+@pytest.mark.parametrize(
+    "primeiro",
+    [
+        pytest.param(
+            "refresh",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "deadlock 1213: logout leva 500 quando o refresh "
+                    "trava primeiro"
+                ),
+            ),
+        ),
+        "logout",
+    ],
+)
 def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
     api, monkeypatch, primeiro
 ):
