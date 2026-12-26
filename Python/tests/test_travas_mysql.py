@@ -21,9 +21,11 @@ Conferido nos casos da viagem: nenhum 500 (o deadlock 1213 sairia como 500
 pelo handler global) e as contas da viagem fecham — `gasto_total` igual à soma
 dos gastos que sobraram e o `saldo` de cada dia igual à `diaria` menos os
 gastos dele, pela mesma conta do `scripts/conferir_saldos.py`
-(`_confere_contas`). Ao final ficam os casos do "Esqueci minha senha": a
+(`_confere_contas`). Depois ficam os casos do "Esqueci minha senha": a
 contagem atômica das tentativas e o uso único do código também só existem de
-verdade com o InnoDB pondo os pedidos lado a lado.
+verdade com o InnoDB pondo os pedidos lado a lado. Ao final, os casos de
+refresh/logout conferem a rotação do refresh token com dois pedidos realmente
+simultâneos.
 """
 
 import importlib
@@ -1281,3 +1283,290 @@ def test_dois_pedidos_com_o_codigo_certo_ao_mesmo_tempo_so_um_troca(
         "/auth/login", json={"email": email, "senha": senha_vencedora}
     )
     assert login.status_code == 200, login.text
+
+
+# ---------------------------------------------------- sessões e refresh token
+#
+# `_Barreira` alinha as travas da viagem; aqui a trava que importa é a da
+# linha do refresh token (`refresh`) ou o UPDATE que revoga a sessão
+# (`logout`). A forma é a mesma: os dois pedidos esperam um pelo outro logo
+# antes da escrita/trava, quem a pega primeiro a segura um instante e o outro
+# fica de fato esperando na fila do InnoDB.
+
+
+class _BarreiraAuth:
+    """Alinha a trava do refresh com a revogação do logout.
+
+    `primeiro` é "refresh" ou "logout": esse pedido executa a trava/escrita
+    antes; o outro só chama a dele quando o primeiro já está com a trava.
+    Sem `primeiro` (dois refreshes), os dois saem juntos
+    da barreira e quem o InnoDB escolher segura a linha por um instante.
+    """
+
+    def __init__(self, monkeypatch, primeiro: str | None = None):
+        from repositories import auth_repository
+
+        self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
+        self.primeiro = primeiro
+        self._primeiro_travou = threading.Event()
+        self._lock = threading.Lock()
+        self._restantes = 0
+        self.chegaram = 0
+
+        original_buscar = auth_repository.buscar_refresh_token_por_hash
+        original_revogar = auth_repository.revogar_sessao
+
+        def buscar_refresh_token_por_hash(db, token_hash, para_update=False):
+            if not para_update:
+                return original_buscar(db, token_hash)
+            return self._na_vez(
+                "refresh",
+                lambda: original_buscar(db, token_hash, para_update=True),
+            )
+
+        def revogar_sessao(db, session_id):
+            return self._na_vez(
+                "logout", lambda: original_revogar(db, session_id)
+            )
+
+        monkeypatch.setattr(
+            auth_repository,
+            "buscar_refresh_token_por_hash",
+            buscar_refresh_token_por_hash,
+        )
+        monkeypatch.setattr(auth_repository, "revogar_sessao", revogar_sessao)
+
+    def ligar(self):
+        with self._lock:
+            self._restantes = 2
+
+    def _na_vez(self, operacao: str, travar):
+        with self._lock:
+            segurar = self._restantes > 0
+            if segurar:
+                self._restantes -= 1
+                self.chegaram += 1
+        if not segurar:
+            return travar()
+        try:
+            self.barreira.wait()
+        except threading.BrokenBarrierError:
+            pass
+        if self.primeiro is not None and operacao != self.primeiro:
+            # O pedido daqui fica atrás até o primeiro estar com a trava.
+            self._primeiro_travou.wait(ESPERA_BARREIRA)
+        resultado = travar()
+        if operacao == self.primeiro:
+            self._primeiro_travou.set()
+        time.sleep(SEGURA_TRAVA)
+        return resultado
+
+
+def _login_de_verdade(api: _Api, user_id: str, email: str, senha: str) -> dict:
+    resposta = api.como(user_id).post(
+        "/auth/login", json={"email": email, "senha": senha}
+    )
+    assert resposta.status_code == 200, resposta.text
+    return resposta.json()
+
+
+def _refresh(api: _Api, user_id: str, refresh_token: str):
+    return api.como(user_id).post(
+        "/auth/refresh", json={"refresh_token": refresh_token}
+    )
+
+
+def _logout(api: _Api, user_id: str, refresh_token: str):
+    return api.como(user_id).post(
+        "/auth/logout", json={"refresh_token": refresh_token}
+    )
+
+
+def _linhas_refresh_tokens(api: _Api, user_id: str) -> list[dict]:
+    with api.engine.connect() as conexao:
+        return list(
+            conexao.execute(
+                text(
+                    "SELECT token_hash, session_id, revoked_at, expires_at "
+                    "FROM refresh_tokens WHERE user_id = :id"
+                ),
+                {"id": user_id},
+            ).mappings()
+        )
+
+
+def _hash_refresh(refresh_token: str) -> str:
+    from services import auth_service
+
+    return auth_service._hash_token(refresh_token)
+
+
+def _sessao_esta_ativa(api: _Api, session_id: str, user_id: str) -> bool:
+    from repositories import auth_repository
+
+    sessao = sessionmaker(bind=api.engine)()
+    try:
+        return auth_repository.sessao_ativa(sessao, session_id, user_id)
+    finally:
+        sessao.close()
+
+
+def test_dois_refresh_com_o_mesmo_token_dentro_da_janela(api, monkeypatch):
+    """Dois `/auth/refresh` com o mesmo token: os dois entram na janela.
+
+    Um pedido trava a linha e rotaciona; o outro espera no InnoDB, relê o
+    `revoked_at` recém-gravado e cai na janela de tolerância. Os dois pares
+    novos ficam na mesma sessão e só o token reapresentado fica revogado.
+    """
+    monkeypatch.delenv("REFRESH_REUSE_GRACE_SECONDS", raising=False)
+    user_id, email = _usuario_com_senha(api, "refresh", "Senha123!")
+    sessao = _login_de_verdade(api, user_id, email, "Senha123!")
+    barreira = _BarreiraAuth(monkeypatch)
+
+    primeiro, segundo = _ao_mesmo_tempo(
+        barreira,
+        lambda: _refresh(api, user_id, sessao["refresh_token"]),
+        lambda: _refresh(api, user_id, sessao["refresh_token"]),
+    )
+
+    assert primeiro.status_code == 200, primeiro.text
+    assert segundo.status_code == 200, segundo.text
+    novos = [primeiro.json()["refresh_token"], segundo.json()["refresh_token"]]
+    assert len(set(novos)) == 2
+    assert sessao["refresh_token"] not in novos
+
+    linhas = _linhas_refresh_tokens(api, user_id)
+    por_hash = {linha["token_hash"]: linha for linha in linhas}
+    hash_usado = _hash_refresh(sessao["refresh_token"])
+    hashes_novos = [_hash_refresh(token) for token in novos]
+    assert hash_usado in por_hash
+    assert all(hash_novo in por_hash for hash_novo in hashes_novos)
+
+    session_id = por_hash[hash_usado]["session_id"]
+    assert {por_hash[hash_novo]["session_id"] for hash_novo in hashes_novos} == {
+        session_id
+    }
+    assert _sessao_esta_ativa(api, session_id, user_id)
+    revogados = [
+        linha["token_hash"] for linha in linhas if linha["revoked_at"] is not None
+    ]
+    assert revogados == [hash_usado]
+
+
+def test_dois_refresh_com_o_mesmo_token_sem_janela_revoga_tudo(api, monkeypatch):
+    """Com a janela desligada, um refresh vence e o outro derruba a conta.
+
+    A segunda apresentação do mesmo token é reuso fora da tolerância: exatamente
+    um pedido recebe o par novo e o outro recebe 401, com todas as sessões da
+    conta revogadas — inclusive uma segunda sessão aberta antes da corrida.
+    """
+    monkeypatch.setenv("REFRESH_REUSE_GRACE_SECONDS", "0")
+    from services import auth_service
+
+    # O segundo login tem de abrir outra sessão mesmo se a máquina/local de
+    # desenvolvimento tiver a variável de revogar sessões antigas ligada.
+    monkeypatch.setattr(
+        auth_service, "REVOKE_OLD_REFRESH_TOKENS_ON_LOGIN", False
+    )
+    user_id, email = _usuario_com_senha(api, "refresh", "Senha123!")
+    sessao = _login_de_verdade(api, user_id, email, "Senha123!")
+    _login_de_verdade(api, user_id, email, "Senha123!")
+    barreira = _BarreiraAuth(monkeypatch)
+
+    respostas = _ao_mesmo_tempo(
+        barreira,
+        lambda: _refresh(api, user_id, sessao["refresh_token"]),
+        lambda: _refresh(api, user_id, sessao["refresh_token"]),
+    )
+
+    assert sorted(resposta.status_code for resposta in respostas) == [200, 401], [
+        resposta.text for resposta in respostas
+    ]
+    linhas = _linhas_refresh_tokens(api, user_id)
+    # O login da sessão usada, o login da outra sessão e o refresh novo do
+    # vencedor. O perdedor não grava par nenhum.
+    assert len(linhas) == 3
+    assert len({linha["session_id"] for linha in linhas}) == 2
+    assert all(linha["revoked_at"] is not None for linha in linhas)
+    for session_id in {linha["session_id"] for linha in linhas}:
+        assert not _sessao_esta_ativa(api, session_id, user_id)
+
+
+@pytest.mark.parametrize(
+    "primeiro",
+    [
+        pytest.param(
+            "refresh",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "deadlock 1213: logout leva 500 quando o refresh "
+                    "trava primeiro"
+                ),
+            ),
+        ),
+        "logout",
+    ],
+)
+def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
+    api, monkeypatch, primeiro
+):
+    """`POST /auth/logout` correndo com `POST /auth/refresh` do mesmo token.
+
+    O logout lê o token sem trava antes da corrida (a foto do REPEATABLE READ
+    é de antes do refresh) e só então os dois disputam: o refresh pelo
+    `SELECT ... FOR UPDATE`, o logout pelo UPDATE que revoga a sessão. Em
+    qualquer ordem, quando os dois terminam a sessão tem de estar morta —
+    inclusive o refresh token novo emitido se o refresh venceu.
+
+    Com o refresh primeiro, o token original é posto no UUID v4 máximo: no
+    índice de `session_id`, qualquer UUID v4 novo entra no gap anterior ao
+    original. Essa é uma ordenação possível em produção (os UUIDs são
+    aleatórios) e deixa a corrida determinística — sem isso o resultado
+    depende do sorteio dos dois UUIDs.
+    """
+    monkeypatch.delenv("REFRESH_REUSE_GRACE_SECONDS", raising=False)
+    user_id, email = _usuario_com_senha(api, "refresh", "Senha123!")
+    sessao = _login_de_verdade(api, user_id, email, "Senha123!")
+    if primeiro == "refresh":
+        with api.engine.begin() as conexao:
+            atualizados = conexao.execute(
+                text(
+                    "UPDATE refresh_tokens SET id = :id_alto "
+                    "WHERE token_hash = :hash"
+                ),
+                {
+                    "id_alto": "ffffffff-ffff-4fff-bfff-ffffffffffff",
+                    "hash": _hash_refresh(sessao["refresh_token"]),
+                },
+            ).rowcount
+        assert atualizados == 1
+    barreira = _BarreiraAuth(monkeypatch, primeiro=primeiro)
+
+    refresh, logout = _ao_mesmo_tempo(
+        barreira,
+        lambda: _refresh(api, user_id, sessao["refresh_token"]),
+        lambda: _logout(api, user_id, sessao["refresh_token"]),
+    )
+
+    assert logout.status_code == 204, logout.text
+    if primeiro == "refresh":
+        assert refresh.status_code == 200, refresh.text
+    else:
+        assert refresh.status_code == 401, refresh.text
+
+    linhas = _linhas_refresh_tokens(api, user_id)
+    por_hash = {linha["token_hash"]: linha for linha in linhas}
+    hash_usado = _hash_refresh(sessao["refresh_token"])
+    assert hash_usado in por_hash
+    assert linhas
+    assert all(linha["revoked_at"] is not None for linha in linhas)
+
+    session_id = por_hash[hash_usado]["session_id"]
+    assert not _sessao_esta_ativa(api, session_id, user_id)
+    assert _refresh(api, user_id, sessao["refresh_token"]).status_code == 401
+    if refresh.status_code == 200:
+        assert (
+            _refresh(api, user_id, refresh.json()["refresh_token"]).status_code
+            == 401
+        )
