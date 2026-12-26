@@ -1498,17 +1498,28 @@ def test_dois_pedidos_com_o_codigo_certo_ao_mesmo_tempo_so_um_troca(
 
 
 class _BarreiraAuth:
-    """Alinha a trava da linha do refresh token no refresh e no logout.
+    """Alinha a primeira trava da linha do refresh token de cada pedido.
 
-    `primeiro` é "refresh" ou "logout": esse pedido executa a trava antes;
-    o outro só chama a dele quando o primeiro já está com a trava. Sem
+    Tanto o refresh quanto o logout começam por
+    `buscar_refresh_token_por_hash(..., para_update=True)`. A barreira fica
+    só nessa chamada: as duas primeiras esperam uma pela outra e quem pega a
+    trava a segura um instante. Chamadas sem trava, ou uma segunda chamada do
+    mesmo pedido, passam direto.
+
+    `primeiro` é "refresh" ou "logout": esse pedido executa a trava antes; o
+    outro só chama a dele quando o primeiro já está com a trava. Sem
     `primeiro` (dois refreshes), os dois saem juntos da barreira e quem o
     InnoDB escolher segura a linha por um instante.
+
+    A operação não aparece nos argumentos do repositório. Para não embrulhar
+    `refresh_access_token`/`logout` só para marcá-la, ela é lida da pilha de
+    chamada: `_rotacionar` é o refresh e `logout` é o logout. Se esse caminho
+    mudar, a chamada passa direto e o caso falha em `chegaram`, deixando
+    claro que a corrida não foi montada.
     """
 
     def __init__(self, monkeypatch, primeiro: str | None = None):
         from repositories import auth_repository
-        from services import auth_service
 
         self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
         self.primeiro = primeiro
@@ -1516,70 +1527,36 @@ class _BarreiraAuth:
         self._lock = threading.Lock()
         self._restantes = 0
         self.chegaram = 0
-        self._operacao = threading.local()
+        entrou = object()
 
         original_buscar = auth_repository.buscar_refresh_token_por_hash
-        original_revogar = auth_repository.revogar_sessao
-        original_refresh = auth_service.refresh_access_token
-        original_logout = auth_service.logout
-
-        def na_vez_da_operacao(operacao, travar):
-            # Uma operação entra na disputa uma vez só. No código corrigido é
-            # o SELECT FOR UPDATE do token; se o logout perder essa trava de
-            # novo, a entrada dele volta a ser o UPDATE que revoga a sessão.
-            if getattr(self._operacao, "entrou", False):
-                return travar()
-            self._operacao.entrou = True
-            return self._na_vez(operacao, travar)
 
         def buscar_refresh_token_por_hash(db, token_hash, para_update=False):
-            if not para_update:
-                return original_buscar(db, token_hash)
-            operacao = getattr(self._operacao, "nome", None) or "refresh"
-            return na_vez_da_operacao(
-                operacao,
+            if not para_update or db.info.get(entrou):
+                return original_buscar(db, token_hash, para_update=para_update)
+            operacao = {
+                "_rotacionar": "refresh",
+                "logout": "logout",
+            }.get(sys._getframe(1).f_code.co_name)
+            if operacao is None:
+                return original_buscar(db, token_hash, para_update=True)
+            db.info[entrou] = True
+            return self._na_vez(
                 lambda: original_buscar(db, token_hash, para_update=True),
+                operacao,
             )
-
-        def revogar_sessao(db, session_id):
-            return na_vez_da_operacao(
-                "logout", lambda: original_revogar(db, session_id)
-            )
-
-        def refresh_access_token(*args, **kwargs):
-            self._operacao.nome = "refresh"
-            self._operacao.entrou = False
-            try:
-                return original_refresh(*args, **kwargs)
-            finally:
-                self._operacao.nome = None
-                self._operacao.entrou = False
-
-        def logout(*args, **kwargs):
-            self._operacao.nome = "logout"
-            self._operacao.entrou = False
-            try:
-                return original_logout(*args, **kwargs)
-            finally:
-                self._operacao.nome = None
-                self._operacao.entrou = False
 
         monkeypatch.setattr(
             auth_repository,
             "buscar_refresh_token_por_hash",
             buscar_refresh_token_por_hash,
         )
-        monkeypatch.setattr(auth_repository, "revogar_sessao", revogar_sessao)
-        monkeypatch.setattr(
-            auth_service, "refresh_access_token", refresh_access_token
-        )
-        monkeypatch.setattr(auth_service, "logout", logout)
 
     def ligar(self):
         with self._lock:
             self._restantes = 2
 
-    def _na_vez(self, operacao: str, travar):
+    def _na_vez(self, travar, quem):
         with self._lock:
             segurar = self._restantes > 0
             if segurar:
@@ -1591,11 +1568,11 @@ class _BarreiraAuth:
             self.barreira.wait()
         except threading.BrokenBarrierError:
             pass
-        if self.primeiro is not None and operacao != self.primeiro:
+        if self.primeiro is not None and quem != self.primeiro:
             # O pedido daqui fica atrás até o primeiro estar com a trava.
             self._primeiro_travou.wait(ESPERA_BARREIRA)
         resultado = travar()
-        if operacao == self.primeiro:
+        if quem == self.primeiro:
             self._primeiro_travou.set()
         time.sleep(SEGURA_TRAVA)
         return resultado
