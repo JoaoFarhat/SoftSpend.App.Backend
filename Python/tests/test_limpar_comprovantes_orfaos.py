@@ -38,8 +38,14 @@ class _PaginadorFalso:
 
     def paginate(self, Bucket, Prefix):
         self.cliente.chamadas_listagem.append((Bucket, Prefix))
+        self.cliente.listagens_iniciadas += 1
         if self.cliente.erro_listagem is not None:
             raise self.cliente.erro_listagem
+        if (
+            self.cliente.erro_segunda_listagem is not None
+            and self.cliente.listagens_iniciadas == 2
+        ):
+            raise self.cliente.erro_segunda_listagem
 
         itens = sorted(
             (key, objeto)
@@ -61,10 +67,22 @@ class _PaginadorFalso:
 
 
 class _S3Falso:
-    def __init__(self, objetos=None, erro_listagem=None, tamanho_pagina=1000):
+    def __init__(
+        self,
+        objetos=None,
+        erro_listagem=None,
+        tamanho_pagina=1000,
+        erro_delete=None,
+        erro_por_objeto=False,
+        erro_segunda_listagem=None,
+    ):
         self.objetos = dict(objetos or {})
         self.erro_listagem = erro_listagem
         self.tamanho_pagina = tamanho_pagina
+        self.erro_delete = erro_delete
+        self.erro_por_objeto = erro_por_objeto
+        self.erro_segunda_listagem = erro_segunda_listagem
+        self.listagens_iniciadas = 0
         self.paginas_lidas = 0
         self.chamadas_listagem = []
         self.deletes = []
@@ -76,8 +94,21 @@ class _S3Falso:
     def delete_objects(self, Bucket, Delete):
         keys = [objeto["Key"] for objeto in Delete["Objects"]]
         self.deletes.append(keys)
+        if self.erro_delete is not None:
+            raise self.erro_delete
+        com_erro = set()
+        if self.erro_por_objeto and keys:
+            com_erro = {keys[0]}
         for key in keys:
-            self.objetos.pop(key, None)
+            if key not in com_erro:
+                self.objetos.pop(key, None)
+        if com_erro:
+            return {
+                "Errors": [
+                    {"Key": key, "Code": "AccessDenied", "Message": "x"}
+                    for key in com_erro
+                ]
+            }
         return {}
 
 
@@ -286,3 +317,96 @@ def test_remocao_de_muitas_orfas_respeita_lotes_de_mil_objetos(
     assert [len(lote) for lote in falso.deletes] == [1000, 2]
     assert falso.objetos == {}
     capsys.readouterr()
+
+
+def test_excecao_do_s3_na_remocao_sai_1_sem_vazar_key(sessao, monkeypatch, capsys):
+    erro = RuntimeError(f"delete falhou perto de {KEY_ORFA_VELHA}")
+    falso = _S3Falso({KEY_ORFA_VELHA: _objeto(300, VELHO)}, erro_delete=erro)
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao, ["--apagar"]) == 1
+
+    assert KEY_ORFA_VELHA in falso.objetos
+    capturado = capsys.readouterr()
+    assert capturado.out == ""
+    assert "Falha do armazenamento ao remover" in capturado.err
+    assert "a limpeza ficou parcial" in capturado.err
+    _sem_sigilo_na_saida(capturado.err)
+    assert "delete falhou perto" not in capturado.err
+
+
+def test_erro_por_objeto_do_s3_na_remocao_sai_1(sessao, monkeypatch, capsys):
+    falso = _S3Falso(
+        {KEY_ORFA_VELHA: _objeto(300, VELHO)},
+        erro_por_objeto=True,
+    )
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao, ["--apagar"]) == 1
+
+    assert KEY_ORFA_VELHA in falso.objetos
+    capturado = capsys.readouterr()
+    assert capturado.out == ""
+    assert "Falha do armazenamento ao remover" in capturado.err
+    _sem_sigilo_na_saida(capturado.err)
+
+
+def test_falha_na_conferencia_depois_da_remocao_sai_1(sessao, monkeypatch, capsys):
+    erro = RuntimeError(f"listagem falhou perto de {KEY_ORFA_VELHA}")
+    falso = _S3Falso(
+        {KEY_ORFA_VELHA: _objeto(300, VELHO)},
+        erro_segunda_listagem=erro,
+    )
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao, ["--apagar"]) == 1
+
+    assert KEY_ORFA_VELHA not in falso.objetos
+    capturado = capsys.readouterr()
+    assert capturado.out == ""
+    assert "Falha ao conferir a remoção" in capturado.err
+    assert "a limpeza pode ter ficado parcial" in capturado.err
+    _sem_sigilo_na_saida(capturado.err)
+    assert "listagem falhou perto" not in capturado.err
+
+
+def test_banco_sem_comprovantes_avisa_antes_de_apagar_sem_bloquear(
+    sessao, monkeypatch, capsys
+):
+    falso = _S3Falso({KEY_ORFA_VELHA: _objeto(300, VELHO)})
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao, ["--apagar"]) == 0
+
+    capturado = capsys.readouterr()
+    assert "nenhum comprovante em uso no banco" in capturado.err
+    assert "antes de apagar" in capturado.err
+    assert "comprovantes_em_uso=0" in capturado.out
+    assert "orfas=1" in capturado.out
+    _sem_sigilo_na_saida(capturado.err)
+
+
+def test_contagem_com_banco_vazio_nao_imprime_aviso(sessao, monkeypatch, capsys):
+    falso = _S3Falso({KEY_ORFA_VELHA: _objeto(300, VELHO)})
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao) == 0
+
+    assert "nenhum comprovante em uso no banco" not in capsys.readouterr().err
+
+
+def test_banco_com_comprovantes_nao_imprime_aviso(sessao, monkeypatch, capsys):
+    falso = _S3Falso(_objetos_basicos())
+    _configurar_storage(monkeypatch, falso)
+    _gravar_comprovante_em_uso(sessao, KEY_EM_USO)
+
+    assert _rodar(sessao) == 0
+
+    assert "nenhum comprovante em uso no banco" not in capsys.readouterr().err
+
+
+def test_aviso_de_banco_errado_ou_vazio_aparece_no_help():
+    ajuda = limpar._parser().format_help()
+
+    assert "banco estiver errado ou vazio" in ajuda
+    assert "Rode primeiro sem --apagar" in ajuda

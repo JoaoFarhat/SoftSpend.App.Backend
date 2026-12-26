@@ -13,8 +13,16 @@ um envio que ainda está em andamento.
 Sem `--apagar`, só conta. Com `--apagar`, a remoção é feita em lotes pelo
 `storage_service.remover_comprovantes`, o mesmo caminho usado pela API. A
 saída traz só contagens e bytes — nunca uma key, id de usuário ou nome de
-arquivo. Sai 0 quando a varredura termina, 1 em erro do S3 e 2 quando
-`S3_BUCKET` não está configurado.
+arquivo. Depois de apagar, uma segunda listagem confirma que as órfãs
+sumiram: como `remover_comprovantes` só registra as falhas e segue, essa
+conferência é o que faz uma remoção recusada pelo S3 sair com código 1. Sai
+0 quando termina sem erro, 1 em erro do S3 e 2 quando `S3_BUCKET` não está
+configurado.
+
+Atenção: o conjunto de keys em uso vem do banco apontado pelo `.env`. Se
+esse `.env` estiver errado ou o banco estiver vazio, comprovantes verdadeiros
+vão parecer órfãos. Rode primeiro sem `--apagar` e desconfie de
+`comprovantes_em_uso=0` num servidor que já tem usuários.
 """
 
 import argparse
@@ -59,6 +67,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m scripts.limpar_comprovantes_orfaos",
         description="Conta comprovantes órfãos do bucket e, com --apagar, remove.",
+        epilog=(
+            "Use só com o .env da API: se o banco estiver errado ou vazio, "
+            "comprovantes verdadeiros parecem órfãos. Rode primeiro sem --apagar."
+        ),
     )
     parser.add_argument(
         "--apagar",
@@ -93,16 +105,20 @@ def _como_utc(instante: datetime) -> datetime:
     return instante.astimezone(timezone.utc)
 
 
+def _paginas_comprovantes(cliente, bucket: str):
+    paginador = cliente.get_paginator("list_objects_v2")
+    yield from paginador.paginate(Bucket=bucket, Prefix=PREFIXO_COMPROVANTES)
+
+
 def listar_orfaos(
     cliente, bucket: str, em_uso: set[str], agora: datetime
 ) -> tuple[int, list[ObjetoOrfao]]:
     """Percorre todas as páginas de `comprovantes/` e separa as órfãs velhas."""
     limite = _como_utc(agora) - IDADE_MINIMA_ORFA
-    paginador = cliente.get_paginator("list_objects_v2")
 
     objetos_lidos = 0
     orfaos = []
-    for pagina in paginador.paginate(Bucket=bucket, Prefix=PREFIXO_COMPROVANTES):
+    for pagina in _paginas_comprovantes(cliente, bucket):
         for objeto in pagina.get("Contents", []):
             objetos_lidos += 1
             key = objeto.get("Key")
@@ -121,6 +137,19 @@ def remover_orfaos(orfaos: tuple[ObjetoOrfao, ...], storage_service) -> None:
     keys = sorted(objeto.key for objeto in orfaos)
     for inicio in range(0, len(keys), MAX_KEYS_POR_LOTE):
         storage_service.remover_comprovantes(keys[inicio : inicio + MAX_KEYS_POR_LOTE])
+
+
+def keys_presentes(cliente, bucket: str, keys: set[str]) -> set[str]:
+    """Keys de `keys` ainda visíveis numa listagem nova do bucket."""
+    if not keys:
+        return set()
+    presentes = set()
+    for pagina in _paginas_comprovantes(cliente, bucket):
+        for objeto in pagina.get("Contents", []):
+            key = objeto.get("Key")
+            if key in keys:
+                presentes.add(key)
+    return presentes
 
 
 def linhas_da_varredura(varredura: Varredura, *, apagar: bool) -> list[str]:
@@ -159,6 +188,12 @@ def main(argv=None, *, sessao=None, agora=None) -> int:
         sessao = SessionLocal()
     try:
         em_uso, comprovantes_em_uso = _keys_em_uso(sessao, storage_service)
+        if args.apagar and comprovantes_em_uso == 0:
+            print(
+                "Aviso: nenhum comprovante em uso no banco; confira se o .env "
+                "aponta para o banco da API antes de apagar.",
+                file=sys.stderr,
+            )
         try:
             objetos_lidos, orfaos = listar_orfaos(
                 cliente,
@@ -186,6 +221,26 @@ def main(argv=None, *, sessao=None, agora=None) -> int:
                 print(
                     "Falha ao remover comprovantes órfãos "
                     f"({type(erro).__name__}); a limpeza pode ter ficado parcial.",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                restantes = keys_presentes(
+                    cliente,
+                    bucket,
+                    {objeto.key for objeto in varredura.orfaos},
+                )
+            except Exception as erro:
+                print(
+                    "Falha ao conferir a remoção no armazenamento "
+                    f"({type(erro).__name__}); a limpeza pode ter ficado parcial.",
+                    file=sys.stderr,
+                )
+                return 1
+            if restantes:
+                print(
+                    "Falha do armazenamento ao remover comprovantes órfãos; "
+                    "a limpeza ficou parcial.",
                     file=sys.stderr,
                 )
                 return 1
