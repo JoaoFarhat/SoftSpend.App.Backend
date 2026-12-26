@@ -1288,23 +1288,24 @@ def test_dois_pedidos_com_o_codigo_certo_ao_mesmo_tempo_so_um_troca(
 # ---------------------------------------------------- sessões e refresh token
 #
 # `_Barreira` alinha as travas da viagem; aqui a trava que importa é a da
-# linha do refresh token (`refresh`) ou o UPDATE que revoga a sessão
-# (`logout`). A forma é a mesma: os dois pedidos esperam um pelo outro logo
-# antes da escrita/trava, quem a pega primeiro a segura um instante e o outro
-# fica de fato esperando na fila do InnoDB.
+# linha do refresh token, tanto no refresh quanto no logout. A forma é a
+# mesma: os dois pedidos esperam um pelo outro logo antes da trava, quem a
+# pega primeiro a segura um instante e o outro fica de fato esperando na
+# fila do InnoDB.
 
 
 class _BarreiraAuth:
-    """Alinha a trava do refresh com a revogação do logout.
+    """Alinha a trava da linha do refresh token no refresh e no logout.
 
-    `primeiro` é "refresh" ou "logout": esse pedido executa a trava/escrita
-    antes; o outro só chama a dele quando o primeiro já está com a trava.
-    Sem `primeiro` (dois refreshes), os dois saem juntos
-    da barreira e quem o InnoDB escolher segura a linha por um instante.
+    `primeiro` é "refresh" ou "logout": esse pedido executa a trava antes;
+    o outro só chama a dele quando o primeiro já está com a trava. Sem
+    `primeiro` (dois refreshes), os dois saem juntos da barreira e quem o
+    InnoDB escolher segura a linha por um instante.
     """
 
     def __init__(self, monkeypatch, primeiro: str | None = None):
         from repositories import auth_repository
+        from services import auth_service
 
         self.barreira = threading.Barrier(2, timeout=ESPERA_BARREIRA)
         self.primeiro = primeiro
@@ -1312,29 +1313,44 @@ class _BarreiraAuth:
         self._lock = threading.Lock()
         self._restantes = 0
         self.chegaram = 0
+        self._operacao = threading.local()
 
         original_buscar = auth_repository.buscar_refresh_token_por_hash
-        original_revogar = auth_repository.revogar_sessao
+        original_refresh = auth_service.refresh_access_token
+        original_logout = auth_service.logout
 
         def buscar_refresh_token_por_hash(db, token_hash, para_update=False):
             if not para_update:
                 return original_buscar(db, token_hash)
+            operacao = getattr(self._operacao, "nome", None) or "refresh"
             return self._na_vez(
-                "refresh",
+                operacao,
                 lambda: original_buscar(db, token_hash, para_update=True),
             )
 
-        def revogar_sessao(db, session_id):
-            return self._na_vez(
-                "logout", lambda: original_revogar(db, session_id)
-            )
+        def refresh_access_token(*args, **kwargs):
+            self._operacao.nome = "refresh"
+            try:
+                return original_refresh(*args, **kwargs)
+            finally:
+                self._operacao.nome = None
+
+        def logout(*args, **kwargs):
+            self._operacao.nome = "logout"
+            try:
+                return original_logout(*args, **kwargs)
+            finally:
+                self._operacao.nome = None
 
         monkeypatch.setattr(
             auth_repository,
             "buscar_refresh_token_por_hash",
             buscar_refresh_token_por_hash,
         )
-        monkeypatch.setattr(auth_repository, "revogar_sessao", revogar_sessao)
+        monkeypatch.setattr(
+            auth_service, "refresh_access_token", refresh_access_token
+        )
+        monkeypatch.setattr(auth_service, "logout", logout)
 
     def ligar(self):
         with self._lock:
@@ -1492,32 +1508,17 @@ def test_dois_refresh_com_o_mesmo_token_sem_janela_revoga_tudo(api, monkeypatch)
         assert not _sessao_esta_ativa(api, session_id, user_id)
 
 
-@pytest.mark.parametrize(
-    "primeiro",
-    [
-        pytest.param(
-            "refresh",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "deadlock 1213: logout leva 500 quando o refresh "
-                    "trava primeiro"
-                ),
-            ),
-        ),
-        "logout",
-    ],
-)
+@pytest.mark.parametrize("primeiro", ["refresh", "logout"])
 def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
     api, monkeypatch, primeiro
 ):
     """`POST /auth/logout` correndo com `POST /auth/refresh` do mesmo token.
 
-    O logout lê o token sem trava antes da corrida (a foto do REPEATABLE READ
-    é de antes do refresh) e só então os dois disputam: o refresh pelo
-    `SELECT ... FOR UPDATE`, o logout pelo UPDATE que revoga a sessão. Em
-    qualquer ordem, quando os dois terminam a sessão tem de estar morta —
-    inclusive o refresh token novo emitido se o refresh venceu.
+    Os dois começam pela mesma trava da linha do token. Quem chega depois
+    espera o primeiro confirmar e relê o estado atual; só então o logout
+    revoga a sessão. Em qualquer ordem, quando os dois terminam a sessão tem
+    de estar morta — inclusive o refresh token novo emitido se o refresh
+    venceu.
 
     Com o refresh primeiro, o token original é posto no UUID v4 máximo: no
     índice de `session_id`, qualquer UUID v4 novo entra no gap anterior ao

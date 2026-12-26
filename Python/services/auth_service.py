@@ -302,7 +302,12 @@ def _rotacionar(
 def logout(db: Session, refresh_token: str | None) -> None:
     if not refresh_token:
         return
-    rt = auth_repository.buscar_refresh_token_por_hash(db, _hash_token(refresh_token))
+    # Mesma primeira trava do refresh: se os dois correrem juntos, um espera
+    # o outro nesta linha. Sem ela o logout só travava ao varrer a sessão,
+    # na ordem contrária do refresh, e o MySQL podia responder deadlock.
+    rt = auth_repository.buscar_refresh_token_por_hash(
+        db, _hash_token(refresh_token), para_update=True
+    )
     if not rt:
         return
     # Revoga a sessao inteira, nao so este token: mesmo que o app mande um
