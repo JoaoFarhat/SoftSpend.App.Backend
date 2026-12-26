@@ -3,9 +3,10 @@
 `auth_service.registrar` confere se o e-mail e o usuário já existem e depois
 grava. Na corrida real, os dois pedidos passam juntos na conferência e o
 segundo esbarra no `unique` de `users.email`/`users.username` só no `flush`
-de `criar_usuario`. Aqui a corrida é simulada fazendo a primeira busca de
-cada campo devolver `None`: colisão de e-mail responde 409 `email_in_use`,
-colisão só de usuário segue 400, e a sessão do banco segue usável.
+de `criar_usuario`. Aqui a corrida é simulada escondendo o cadastro já
+gravado das leituras comuns, como na foto do REPEATABLE READ: colisão de
+e-mail responde 409 `email_in_use`, colisão só de usuário segue 400, e a
+sessão do banco segue usável.
 """
 
 import importlib
@@ -19,6 +20,8 @@ from sqlalchemy.orm import sessionmaker
 import models
 
 SENHA = "Senha123!"
+EMAIL_EXISTENTE = "teste@example.com"
+USERNAME_EXISTENTE = "usuario_teste"
 ERRO_USERNAME_REPETIDO = "Este e-mail ou nome de usuário já está cadastrado."
 
 
@@ -89,26 +92,21 @@ def _simular_corrida(monkeypatch):
     auth_repository = _auth_repository()
     original_email = auth_repository.buscar_por_email
     original_username = auth_repository.buscar_por_username
-    consultas_email = 0
-    consultas_username = 0
 
-    def email_invisivel_na_corrida(*args, **kwargs):
-        nonlocal consultas_email
-        consultas_email += 1
-        if consultas_email == 1:
+    def email_invisivel_na_corrida(db, email, *args, **kwargs):
+        com_trava = kwargs.get("para_atualizar", args[0] if args else False)
+        if email == EMAIL_EXISTENTE and not com_trava:
             return None
-        return original_email(*args, **kwargs)
+        return original_email(db, email, *args, **kwargs)
 
-    def username_invisivel_na_corrida(*args, **kwargs):
-        nonlocal consultas_username
-        consultas_username += 1
-        if consultas_username == 1:
+    def username_invisivel_na_corrida(db, username, *args, **kwargs):
+        if username == USERNAME_EXISTENTE:
             return None
-        return original_username(*args, **kwargs)
+        return original_username(db, username, *args, **kwargs)
 
-    # Só a primeira leitura de cada campo some com o cadastro já feito: é a
-    # conferência do segundo pedido. As próximas passam para a função real —
-    # inclusive a releitura com trava depois do IntegrityError.
+    # A foto do REPEATABLE READ não vê o cadastro que o outro pedido gravou
+    # depois dela; só a releitura com trava vê. Por isso o e-mail já gravado
+    # some nas leituras comuns, mas aparece quando `para_atualizar` é passado.
     monkeypatch.setattr(
         auth_repository, "buscar_por_email", email_invisivel_na_corrida
     )
@@ -128,7 +126,7 @@ def _contar_usuarios(client):
 def _conferir_corrida(
     client, monkeypatch, username, email, status_esperado, erro_esperado
 ):
-    primeiro = _cadastrar(client, "usuario_teste", "teste@example.com")
+    primeiro = _cadastrar(client, USERNAME_EXISTENTE, EMAIL_EXISTENTE)
     assert primeiro.status_code == 200, primeiro.text
 
     _simular_corrida(monkeypatch)
@@ -142,7 +140,9 @@ def _conferir_corrida(
 
     # A sessão do banco não ficou envenenada pelo IntegrityError: um
     # cadastro novo com outros dados funciona na sequência.
-    outro = _cadastrar(client, "outro_usuario", "outro@example.com", nome="Outro")
+    outro = _cadastrar(
+        client, "outro_usuario", "outro@example.com", nome="Outro"
+    )
     assert outro.status_code == 200, outro.text
     assert _contar_usuarios(client) == 2
 
@@ -153,8 +153,8 @@ def test_corrida_com_email_e_username_repetidos_devolve_409_e_sessao_segue_usave
     _conferir_corrida(
         client,
         monkeypatch,
-        username="usuario_teste",
-        email="teste@example.com",
+        username=USERNAME_EXISTENTE,
+        email=EMAIL_EXISTENTE,
         status_esperado=409,
         erro_esperado="email_in_use",
     )
@@ -167,7 +167,7 @@ def test_corrida_com_email_repetido_devolve_409_e_sessao_segue_usavel(
         client,
         monkeypatch,
         username="username_diferente",
-        email="teste@example.com",
+        email=EMAIL_EXISTENTE,
         status_esperado=409,
         erro_esperado="email_in_use",
     )
@@ -179,7 +179,7 @@ def test_corrida_com_username_repetido_devolve_400_e_sessao_segue_usavel(
     _conferir_corrida(
         client,
         monkeypatch,
-        username="usuario_teste",
+        username=USERNAME_EXISTENTE,
         email="diferente@example.com",
         status_esperado=400,
         erro_esperado=ERRO_USERNAME_REPETIDO,
