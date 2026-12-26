@@ -1961,13 +1961,6 @@ def test_mesma_fatura_importada_gravada_ao_mesmo_tempo(api, monkeypatch):
     assert tuple(contagens) == (1, 1, 3, 3)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "cadastro em corrida responde 400 genérico: o IntegrityError do "
-        "unique de e-mail vira ValueError antes de virar 409 email_in_use"
-    ),
-)
 def test_dois_cadastros_com_o_mesmo_email_ao_mesmo_tempo(api, monkeypatch):
     """Dois `POST /auth/register` com o mesmo e-mail: um 200 e um 409.
 
