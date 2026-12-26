@@ -34,12 +34,12 @@ def _corrida(monkeypatch, repositorio):
     return chamadas
 
 
-def _corrida_lote(monkeypatch, enxerga=()):
-    """Primeira leitura em lote não enxerga os dias que o outro pedido gravou.
+def _corrida_lote(monkeypatch, enxerga=(), cegas=1):
+    """As primeiras `cegas` leituras em lote não enxergam os dias gravados.
 
-    A foto tirada antes do commit do primeiro pedido só contém os dias
-    gravados por pedidos anteriores (os `client_id` em `enxerga`). Retorna
-    com que bloqueio cada leitura foi feita.
+    Simula um pedido concorrente que gravou sem passar pela trava da viagem:
+    a leitura só contém os dias em `enxerga`. Retorna com que bloqueio cada
+    leitura foi feita.
     """
     from repositories import dia_repository
 
@@ -49,7 +49,7 @@ def _corrida_lote(monkeypatch, enxerga=()):
 
     def falso(db, ciclo_id, client_ids, para_atualizar=False):
         chamadas.append(para_atualizar)
-        if len(chamadas) == 1:
+        if len(chamadas) <= cegas:
             client_ids = [cid for cid in client_ids if cid in visiveis]
             if not client_ids:
                 return []
@@ -192,10 +192,9 @@ def test_reenvio_dias_em_lote_durante_gravacao_devolve_os_existentes(
 
     assert resposta.status_code in (200, 201)
     assert [d["id"] for d in resposta.json()] == ids
-    # A leitura comum da dedup perde a corrida; depois do erro, uma única
-    # releitura em lote com bloqueio vê as linhas do outro pedido no MySQL
-    # REPEATABLE READ.
-    assert releituras == [False, True]
+    # As duas leituras são com bloqueio (no MySQL REPEATABLE READ, a única
+    # que vê as linhas de outro pedido); depois do erro, uma única releitura.
+    assert releituras == [True, True]
     assert ambiente.session.query(models.Dia).count() == 3
 
 
@@ -245,21 +244,95 @@ def test_dias_em_lote_misto_durante_gravacao_devolve_os_existentes(
 
     assert resposta.status_code in (200, 201)
     assert [d["id"] for d in resposta.json()] == [dia["id"], gravado["id"]]
-    assert releituras == [False, True]
+    assert releituras == [True, True]
     # O novo existe uma única vez: nenhum dos dois foi duplicado.
     assert ambiente.session.query(models.Dia).count() == 2
 
 
-def test_integrity_error_em_lote_sem_dia_para_reler_e_relancado(
+def test_lote_misto_cuja_leitura_nao_ve_os_comuns_grava_o_exclusivo(
     ambiente, criados, monkeypatch  # noqa: F811
 ):
-    """Reenvio que o primeiro pedido só gravou em parte: um `client_id` do
-    lote não existe no banco e o erro não é engolido."""
+    """Dois lotes com `client_id` em parte iguais: o segundo não enxerga os
+    dias comuns que o primeiro gravou. O savepoint desfaz também o dia que só
+    ele mandou; a releitura acha os comuns e grava só o que falta — 200, com
+    os ids na ordem do corpo e o dia repetido nas duas posições."""
+    client, ciclo, dia, _ = criados
+
+    gravados = client.post(
+        f"/ciclos/{ciclo['id']}/dias/lote",
+        json=[
+            _dia_payload("dia-comum-1", "2026-11-02T00:00:00Z"),
+            _dia_payload("dia-comum-2", "2026-11-03T00:00:00Z"),
+            _dia_payload("dia-so-a", "2026-11-04T00:00:00Z"),
+        ],
+    ).json()
+    comum_1, comum_2, _ = (d["id"] for d in gravados)
+
+    releituras = _corrida_lote(monkeypatch)
+
+    resposta = client.post(
+        f"/ciclos/{ciclo['id']}/dias/lote",
+        json=[
+            _dia_payload("dia-comum-1", "2026-11-02T00:00:00Z"),
+            _dia_payload("dia-comum-2", "2026-11-03T00:00:00Z"),
+            _dia_payload("dia-so-b", "2026-11-05T00:00:00Z"),
+            _dia_payload("dia-comum-1", "2026-11-02T00:00:00Z"),
+        ],
+    )
+
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    so_b = (
+        ambiente.session.query(models.Dia)
+        .filter(models.Dia.client_id == "dia-so-b")
+        .one()
+    )
+    assert [d["id"] for d in corpo] == [comum_1, comum_2, so_b.id, comum_1]
+    assert corpo[2]["client_id"] == "dia-so-b"
+    assert releituras == [True, True]
+    # O dia inicial, os três do primeiro lote e só o exclusivo deste.
+    assert ambiente.session.query(models.Dia).count() == 5
+    assert sorted(
+        cid for (cid,) in ambiente.session.query(models.Dia.client_id)
+    ) == sorted(
+        [dia["client_id"], "dia-comum-1", "dia-comum-2", "dia-so-a", "dia-so-b"]
+    )
+
+
+def test_lote_com_pedido_sem_client_id_na_corrida_grava_o_dia_uma_vez(
+    ambiente, criados, monkeypatch  # noqa: F811
+):
+    """Dia sem `client_id` também foi desfeito pelo savepoint: a segunda
+    tentativa o grava, uma vez só."""
+    client, ciclo, dia, _ = criados
+
+    _corrida_lote(monkeypatch)
+
+    resposta = client.post(
+        f"/ciclos/{ciclo['id']}/dias/lote",
+        json=[
+            _dia_payload(dia["client_id"], "2026-11-01T00:00:00Z"),
+            {"data": "2026-11-02T00:00:00Z"},
+        ],
+    )
+
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    assert corpo[0]["id"] == dia["id"]
+    assert corpo[1]["client_id"] is None
+    assert ambiente.session.query(models.Dia).count() == 2
+
+
+def test_integrity_error_em_lote_que_falha_de_novo_e_relancado(
+    ambiente, criados, monkeypatch  # noqa: F811
+):
+    """A segunda tentativa também esbarra no unique: o erro não é engolido
+    nem tentado uma terceira vez."""
     from sqlalchemy.exc import IntegrityError
 
     client, ciclo, dia, _ = criados
 
-    _corrida_lote(monkeypatch)
+    releituras = _corrida_lote(monkeypatch, cegas=2)
 
     with pytest.raises(IntegrityError):
         client.post(
@@ -269,23 +342,4 @@ def test_integrity_error_em_lote_sem_dia_para_reler_e_relancado(
                 _dia_payload("dia-nunca-gravado", "2026-11-02T00:00:00Z"),
             ],
         )
-
-
-def test_integrity_error_em_lote_com_pedido_sem_client_id_relanca(
-    ambiente, criados, monkeypatch  # noqa: F811
-):
-    """Pedido sem `client_id` não pode ser relido: o erro propaga."""
-    from sqlalchemy.exc import IntegrityError
-
-    client, ciclo, dia, _ = criados
-
-    _corrida_lote(monkeypatch)
-
-    with pytest.raises(IntegrityError):
-        client.post(
-            f"/ciclos/{ciclo['id']}/dias/lote",
-            json=[
-                _dia_payload(dia["client_id"], "2026-11-01T00:00:00Z"),
-                {"data": "2026-11-02T00:00:00Z"},
-            ],
-        )
+    assert releituras == [True, True]
