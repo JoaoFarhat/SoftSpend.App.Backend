@@ -837,6 +837,11 @@ expirado. Assim:
 - a rotação normal não derruba requisições em voo (o token antigo segue válido);
 - tokens sem `sid` (emitidos antes dessa regra) seguem aceitos até expirar.
 
+Refresh e logout travam primeiro a linha do token apresentado (`SELECT ... FOR
+UPDATE`) e só depois mexem na sessão. A corrida dos dois serializa nessa linha;
+sem a trava do logout, ele só travava ao varrer a sessão, na ordem contrária do
+refresh, e o MySQL podia responder deadlock 1213.
+
 Custo: uma consulta indexada em `refresh_tokens.session_id` por requisição autenticada.
 
 Cadastro com e-mail que já tem conta: `POST /auth/register` responde `409
