@@ -102,7 +102,7 @@ def get_user_ciclo_by_id(
     )
     if not para_atualizar:
         return query.first()
-    ciclo = query.with_for_update().first()
+    ciclo = query.with_for_update().populate_existing().first()
     # O `FOR UPDATE` daqui não vale para o `EXISTS` de `condicao_acesso`, que
     # no MySQL lê a foto do REPEATABLE READ (tirada antes da trava, pelo
     # `acesso_ciclo.papel`): um convidado removido enquanto este pedido
@@ -133,6 +133,7 @@ def travar_ciclo_por_id(db: Session, ciclo_id: int):
         db.query(models.Ciclo)
         .filter(models.Ciclo.id == ciclo_id)
         .with_for_update()
+        .populate_existing()
         .first()
     )
 

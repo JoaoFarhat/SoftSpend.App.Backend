@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Annotated
 
@@ -94,3 +95,37 @@ Cotacao = Annotated[
         when_used="json",
     ),
 ]
+
+
+def validador_utc(*campos: str):
+    """`field_validator` 'before': datas do banco (UTC sem fuso) saem com fuso."""
+
+    @field_validator(*campos, mode="before")
+    @classmethod
+    def _validar(cls, v):
+        if isinstance(v, datetime) and v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v
+
+    return _validar
+
+
+def validador_hora_tolerante(*campos: str):
+    """`field_validator` 'wrap': hora ilegível vira `None`, nunca 422.
+
+    Usado no `criado_em` do gasto e da viagem (`docs/hora-do-gasto.md`): a
+    hora do lançamento corrige e nunca recusa, porque um 422 deixaria o
+    gasto parado na fila do app. `None` faz o servidor usar a própria hora
+    (`services/hora_do_lancamento.py`).
+    """
+
+    @field_validator(*campos, mode="wrap")
+    @classmethod
+    def _validar(cls, v, handler):
+        try:
+            return handler(v)
+        except ValueError:
+            # `ValidationError` do pydantic é subclasse de ValueError.
+            return None
+
+    return _validar

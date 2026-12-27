@@ -1,4 +1,13 @@
-from sqlalchemy import Column, Enum, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from enums.categoria_enum import Categoria
 from database import Base
 from sqlalchemy.orm import relationship
@@ -33,6 +42,11 @@ class Gasto(Base):
     # Quem pagou: PROPRIO (entra no "a reembolsar"), EMPRESA ou
     # ADIANTAMENTO; vazio é "não informado". Migration f7a9c3e1b5d4.
     pago_por = Column(String(12), nullable=True)
+    # Hora do lançamento, UTC sem fuso (`docs/hora-do-gasto.md`). Vem do POST
+    # pelo `hora_do_lancamento.resolver_criado_em`; vazio = gasto de antes da
+    # coluna (sem backfill). Sem default: só o `criar_gasto` grava.
+    # Migration a8d2f4c6e0b3.
+    criado_em = Column(DateTime, nullable=True)
 
     dia = relationship("Dia", back_populates="gastos")
     open_finance_match = relationship(

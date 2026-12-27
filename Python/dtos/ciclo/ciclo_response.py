@@ -1,10 +1,11 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import List
 
 from pydantic import BaseModel, ConfigDict, model_validator
 from dtos.ciclo.participante_response import ParticipanteResponse
 from dtos.dia.dia_response import DiaResponse
-from dtos.tipos import Dinheiro, PAGO_POR_PROPRIO
+from dtos.tipos import Dinheiro, PAGO_POR_PROPRIO, validador_utc
 
 
 class CicloResponse(BaseModel):
@@ -28,6 +29,11 @@ class CicloResponse(BaseModel):
     # "sem participantes" (sem convidados: só o dono).
     membros: List[ParticipanteResponse] | None = None
     a_reembolsar: Dinheiro = Decimal("0.00")
+    # Hora em que a viagem foi criada, em UTC com `Z`
+    # (`docs/hora-do-gasto.md`); `null` em viagem de antes da coluna.
+    criado_em: datetime | None = None
+
+    _utc = validador_utc("criado_em")
 
     @model_validator(mode="after")
     def calcular_a_reembolsar(self):

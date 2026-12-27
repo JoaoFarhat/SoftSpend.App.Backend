@@ -21,7 +21,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from alembic import command
@@ -32,7 +32,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 # Fixture `mysql` e a proteção de banco com "teste" no nome ficam no módulo
-# comum, usado também por `test_travas_mysql.py`.
+# comum, usado também pelos `test_travas_mysql_*.py`.
 from mysql_teste import PASTA as _PASTA
 from mysql_teste import _banco_e_de_teste, mysql  # noqa: F401 (fixture)
 
@@ -569,6 +569,71 @@ def test_migrations_num_mysql_de_verdade(mysql):
     _pago_por_vai_e_volta(mysql, config)
     _viagem_compartilhada(mysql, config)
     _ciclo_convites(mysql, config)
+    _criado_em_vai_e_volta(mysql, config)
+
+
+def _criado_em_vai_e_volta(mysql, config):
+    """a8d2f4c6e0b3: as duas colunas descem e sobem, sem backfill.
+
+    Gasto e viagem gravados antes da coluna ficam `NULL`; a coluna não tem
+    default do servidor (o MySQL não preenche a hora sozinho).
+    """
+    command.downgrade(config, "e5b9d3a7c1f4")
+    for tabela in ("gastos_dia", "ciclos"):
+        assert "criado_em" not in {
+            c["name"] for c in inspect(mysql).get_columns(tabela)
+        }, tabela
+
+    command.upgrade(config, "head")
+    for tabela in ("gastos_dia", "ciclos"):
+        coluna = next(
+            c for c in inspect(mysql).get_columns(tabela) if c["name"] == "criado_em"
+        )
+        assert coluna["nullable"] is True, tabela
+        assert coluna["default"] is None, tabela
+        assert "DATETIME" in str(coluna["type"]).upper(), tabela
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text(
+                "SELECT criado_em FROM gastos_dia WHERE client_id = 'gasto-migracao'"
+            )
+        ).scalar() is None
+        assert conexao.execute(
+            text("SELECT criado_em FROM ciclos WHERE client_id = 'ciclo-m'")
+        ).scalar() is None
+
+    # Gasto novo sem a hora (INSERT direto) também fica vazio: nada de
+    # CURRENT_TIMESTAMP.
+    with mysql.begin() as conexao:
+        dia_id = conexao.execute(
+            text("SELECT id FROM dias WHERE client_id = 'h00'")
+        ).scalar_one()
+        conexao.execute(
+            text(
+                "INSERT INTO gastos_dia (client_id, dia_id, titulo, valor, criado_em) "
+                "VALUES ('g-hora', :dia, 'Táxi', 30.00, '2026-12-27 15:00:00'), "
+                "('g-sem-hora', :dia, 'Táxi', 30.00, NULL)"
+            ),
+            {"dia": dia_id},
+        )
+    with mysql.connect() as conexao:
+        horas = dict(
+            conexao.execute(
+                text(
+                    "SELECT client_id, criado_em FROM gastos_dia "
+                    "WHERE client_id IN ('g-hora', 'g-sem-hora')"
+                )
+            ).all()
+        )
+    assert horas == {"g-hora": datetime(2026, 12, 27, 15, 0, 0), "g-sem-hora": None}
+
+    # Desce com a hora gravada: a coluna sai e o gasto fica.
+    command.downgrade(config, "e5b9d3a7c1f4")
+    with mysql.connect() as conexao:
+        assert conexao.execute(
+            text("SELECT titulo FROM gastos_dia WHERE client_id = 'g-hora'")
+        ).scalar() == "Táxi"
+    command.upgrade(config, "head")
 
 
 def _ciclo_convites(mysql, config):

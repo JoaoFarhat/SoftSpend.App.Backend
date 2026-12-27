@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
@@ -9,6 +10,7 @@ from dtos.tipos import (
     PAGO_POR_ACEITOS,
     arredondar_cotacao,
     arredondar_monetario,
+    validador_hora_tolerante,
     validador_monetario,
     validar_moeda,
 )
@@ -60,8 +62,13 @@ class GastoRequest(BaseModel):
     # Quem pagou: PROPRIO, EMPRESA ou ADIANTAMENTO. Ausente/`null` é
     # "não informado"; no PUT, sem a chave mantém e `null` limpa.
     pago_por: Optional[str] = Field(default=None, max_length=12)
+    # Hora em que o aparelho lançou (`docs/hora-do-gasto.md`). Só o POST lê:
+    # o servidor confere o limite (`services/hora_do_lancamento.py`) e nunca
+    # recusa; o PUT ignora a chave.
+    criado_em: Optional[datetime] = None
 
     _arredondar = validador_monetario("valor")
+    _hora = validador_hora_tolerante("criado_em")
 
     @field_validator("moeda_original", mode="before")
     @classmethod

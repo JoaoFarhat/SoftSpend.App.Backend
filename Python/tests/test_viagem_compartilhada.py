@@ -1052,7 +1052,7 @@ def _foto_antiga_da_participacao(monkeypatch):
     de antes da remoção: o convidado ainda parece participante. Só a
     releitura com trava (`participante_repository.participa(...,
     para_atualizar=True)`) vê o banco de agora. O caso real, com dois
-    pedidos, está em `test_travas_mysql.py`.
+    pedidos, está em `test_travas_mysql_viagem_compartilhada.py`.
     """
     import models
     from services import acesso_ciclo

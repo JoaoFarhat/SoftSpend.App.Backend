@@ -162,6 +162,11 @@ Cadeia de migrations:
     `uix_cotacao_dia_data_moeda`). Sem ela, `GET /cotacao/{moeda}` falha
     com `Table 'softspend.cotacoes_dia' doesn't exist`. O downgrade só
     apaga a tabela (é cache).
+23. `a8d2f4c6e0b3` — hora do lançamento: `gastos_dia.criado_em` e
+    `ciclos.criado_em` (`DateTime` anulável, sem default do banco), **sem
+    backfill** (antigos ficam `NULL`). Sem ela, qualquer rota de viagem ou
+    gasto falha com `Unknown column 'ciclos.criado_em'`. O downgrade só
+    derruba as duas colunas.
 
 ## Relatório por e-mail (servidor)
 
@@ -215,6 +220,28 @@ Spec: `docs/relatorio-por-email.md`. `POST /ciclos/{id}/export/email`
 - `valor` segue em reais e é o único que soma em saldo, `gasto_total`,
   diária e relatório. `GastoResponse.cotacao` sai como texto com 6 casas.
 - Testes em `tests/test_moeda_cotacao.py`.
+
+## Hora do gasto e da viagem (servidor)
+
+Spec: `docs/hora-do-gasto.md` (cópia da §2 a §4 e da tabela da §6 da spec do
+repositório do iPhone).
+
+- `GastoRequest.criado_em` e `CicloRequest.criado_em` (`datetime` opcional)
+  só valem no `POST`. `services/hora_do_lancamento.resolver_criado_em(enviado,
+  agora)` grava UTC sem fuso e sem fração: sem valor, mais de `FOLGA_FUTURO`
+  (5 min) depois de `agora` ou mais de `LIMITE_PASSADO` (400 dias) antes →
+  `agora`; senão o enviado em UTC (sem fuso vale UTC). Limites inclusivos.
+- Nunca `422` por causa da hora: valor ilegível vira ausente
+  (`dtos.tipos.validador_hora_tolerante`), porque um 422 deixaria o gasto
+  parado na fila do app.
+- A regra roda depois da busca por `client_id` (`criar_gasto`,
+  `ciclo_service.montar_ciclo`): reenvio devolve o existente sem trocar a
+  hora. O `PUT` não lê a chave.
+- `GastoResponse.criado_em` e `CicloResponse.criado_em` saem com `Z`
+  (`dtos.tipos.validador_utc`) em toda rota de viagem ou gasto; `null` nos
+  antigos (sem backfill). Dias, lote de dias e relatórios não mudaram.
+- O relógio é `hora_do_lancamento._agora_utc` (trocado nos testes). Testes em
+  `tests/test_hora_do_gasto.py`.
 
 ## Quem pagou e a reembolsar (servidor)
 
@@ -1012,7 +1039,7 @@ Para evitar criação duplicada quando o app não recebe a resposta do `POST` (e
   `gastos_dia.dia_id` não tem `ON DELETE CASCADE` e a limpeza dos
   comprovantes depende do
   `after_delete` do ORM. Testes em `tests/test_remover_dia_corrida.py`
-  (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql.py` (job
+  (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql_*.py` (job
   `migrations-mysql`; dois pedidos reais em duas threads, fixture comum em
   `tests/mysql_teste.py`).
 - As tabelas têm unique constraints por `client_id` + entidade pai:
