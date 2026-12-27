@@ -100,52 +100,56 @@ def criar_dias_lote(db: Session, ciclo_id: int, dias: List[DiaRequest], user_id:
     client_ids = list(
         dict.fromkeys(dia.client_id for dia in dias if dia.client_id)
     )
-    existentes = _listar_existentes(db, ciclo_id, client_ids)
 
-    # `dias_existentes` também recebe os dias montados neste pedido: um
-    # `client_id` repetido no mesmo corpo reusa o mesmo objeto (senão os dois
-    # esbarram no unique `uix_dia_client_id_ciclo` na gravação e o lote vira
-    # 500). A resposta mantém a ordem pedida, com o dia nas duas posições.
-    dias_existentes = {d.client_id: d for d in existentes}
-    novos_dias: List[models.Dia] = []
-
-    for dia in dias:
-        if dia.client_id and dia.client_id in dias_existentes:
-            novos_dias.append(dias_existentes[dia.client_id])
-            continue
-        novo = models.Dia(
-            client_id=dia.client_id,
-            data=dia.data,
-            data_dia=_data_dia(dia),
-            saldo=ciclo.diaria,
-            ciclo_id=ciclo_id,
-            gastos=[],
+    def montar_e_gravar():
+        # Com a viagem já travada, a leitura com trava vê o banco de agora: no
+        # MySQL (REPEATABLE READ) a leitura comum usaria a foto tirada antes da
+        # trava (no `exigir_dono`) e não veria os dias que outro lote da mesma
+        # viagem acabou de gravar. A ordem viagem → dias se mantém.
+        existentes = _listar_existentes(
+            db, ciclo_id, client_ids, para_atualizar=True
         )
-        novos_dias.append(novo)
-        if dia.client_id:
-            dias_existentes[dia.client_id] = novo
 
-    if novos_dias:
-        try:
-            # Reenvio concorrente esbarra no unique `uix_dia_client_id_ciclo`:
-            # desfaz só o savepoint e devolve, na ordem pedida, os dias que o
-            # primeiro pedido gravou (mesmo molde do `criar_dia`).
+        # `dias_existentes` também recebe os dias montados neste pedido: um
+        # `client_id` repetido no mesmo corpo reusa o mesmo objeto (senão os
+        # dois esbarram no unique `uix_dia_client_id_ciclo` na gravação e o
+        # lote vira 500). A resposta mantém a ordem pedida, com o dia nas duas
+        # posições.
+        dias_existentes = {d.client_id: d for d in existentes}
+        resposta: List[models.Dia] = []
+        faltam: List[models.Dia] = []
+
+        for dia in dias:
+            if dia.client_id and dia.client_id in dias_existentes:
+                resposta.append(dias_existentes[dia.client_id])
+                continue
+            novo = models.Dia(
+                client_id=dia.client_id,
+                data=dia.data,
+                data_dia=_data_dia(dia),
+                saldo=ciclo.diaria,
+                ciclo_id=ciclo_id,
+                gastos=[],
+            )
+            resposta.append(novo)
+            faltam.append(novo)
+            if dia.client_id:
+                dias_existentes[dia.client_id] = novo
+
+        if faltam:
             with db.begin_nested():
-                return dia_repository.criar_dias_lote(db, novos_dias)
-        except IntegrityError:
-            lidos_por_client_id = {
-                lido.client_id: lido
-                for lido in _listar_existentes(
-                    db, ciclo_id, client_ids, para_atualizar=True
-                )
-            }
-            lidos = [
-                lidos_por_client_id.get(dia.client_id) if dia.client_id else None
-                for dia in dias
-            ]
-            if any(lido is None for lido in lidos):
-                raise
-            return lidos
+                dia_repository.criar_dias_lote(db, faltam)
+        return resposta
+
+    try:
+        return montar_e_gravar()
+    except IntegrityError:
+        # Defesa: outro pedido gravou um dos `client_id` sem passar pela trava
+        # da viagem. O savepoint desfez o lote inteiro — inclusive os dias que
+        # só este pedido mandou —, então relê com trava e grava, num savepoint
+        # novo e uma vez só, apenas o que ainda falta (objetos novos: os do
+        # savepoint desfeito saíram da sessão). Falhou de novo: relança.
+        return montar_e_gravar()
 
 
 def travar_dia_do_usuario(
