@@ -905,6 +905,122 @@ def _participantes(api: _Api, ciclo_id: int) -> list[str]:
         ).scalars().all()
 
 
+def _convites(api: _Api, ciclo_id: int) -> list[tuple]:
+    with api.engine.connect() as conexao:
+        return [
+            tuple(linha)
+            for linha in conexao.execute(
+                text(
+                    "SELECT usado_por, usado_em, cancelado_em FROM ciclo_convites "
+                    "WHERE ciclo_id = :id ORDER BY id"
+                ),
+                {"id": ciclo_id},
+            )
+        ]
+
+
+@pytest.mark.parametrize("primeiro", ["cancelar", "aceitar"])
+def test_cancelar_o_convite_enquanto_alguem_entra_com_ele(api, monkeypatch, primeiro):
+    """`DELETE /ciclos/{id}/convites` junto com o aceite do código aberto.
+
+    O dono cancela e o convidado entra pelo código (contas diferentes para
+    fixar a ordem, uma rodada em cada). Os dois leem o que precisam antes da
+    trava da viagem. Se o cancelamento a pega primeiro, o aceite relê o
+    convite com `FOR UPDATE`, vê o cancelamento e recebe
+    `400 invalid_invite_code`, sem linha em `ciclo_participantes`; se o
+    aceite a pega primeiro, ele entra, o convite fica usado e o cancelamento
+    passa sem mexer nesse uso. Nas duas ordens, nenhum 500 nem deadlock.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono, dias=0)
+    gerado = api.como(dono).post(f"/ciclos/{v['ciclo']}/convites")
+    assert gerado.status_code == 201, gerado.text
+    codigo = gerado.json()["codigo"]
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=dono if primeiro == "cancelar" else convidado,
+        conta_por_id=convidado,
+    )
+
+    aceitar, cancelar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post("/convites/aceitar", json={"codigo": codigo}),
+        lambda: api.como(dono).delete(f"/ciclos/{v['ciclo']}/convites"),
+    )
+
+    assert cancelar.status_code == 204, cancelar.text
+    (usado_por, usado_em, cancelado_em), = _convites(api, v["ciclo"])
+    if primeiro == "aceitar":
+        assert aceitar.status_code == 200, aceitar.text
+        assert _participantes(api, v["ciclo"]) == [convidado]
+        assert usado_por == convidado
+        assert usado_em is not None
+        assert cancelado_em is None
+    else:
+        assert aceitar.status_code == 400, aceitar.text
+        assert aceitar.json()["error"] == "invalid_invite_code"
+        assert _participantes(api, v["ciclo"]) == []
+        assert usado_por is None
+        assert usado_em is None
+        assert cancelado_em is not None
+
+
+@pytest.mark.parametrize("primeiro", ["gerar", "aceitar"])
+def test_gerar_um_convite_novo_enquanto_alguem_entra_com_o_anterior(
+    api, monkeypatch, primeiro
+):
+    """`POST /ciclos/{id}/convites` junto com o aceite do código anterior.
+
+    Gerar um código novo cancela os abertos. Se a geração pega a viagem
+    primeiro, o aceite relê o código anterior já cancelado e recebe
+    `400 invalid_invite_code`, sem linha em `ciclo_participantes`; se o
+    aceite pega primeiro, ele entra, o código anterior fica usado e a geração
+    passa. Nas duas ordens sobra o código novo aberto, sem 500 nem deadlock.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono, dias=0)
+    gerado = api.como(dono).post(f"/ciclos/{v['ciclo']}/convites")
+    assert gerado.status_code == 201, gerado.text
+    codigo = gerado.json()["codigo"]
+    barreira = _Barreira(
+        monkeypatch,
+        primeiro=dono if primeiro == "gerar" else convidado,
+        conta_por_id=convidado,
+    )
+
+    aceitar, gerar_novo = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post("/convites/aceitar", json={"codigo": codigo}),
+        lambda: api.como(dono).post(f"/ciclos/{v['ciclo']}/convites"),
+    )
+
+    assert gerar_novo.status_code == 201, gerar_novo.text
+    assert gerar_novo.json()["codigo"] != codigo
+    (antigo_usado_por, antigo_usado_em, antigo_cancelado_em), (
+        novo_usado_por,
+        novo_usado_em,
+        novo_cancelado_em,
+    ) = _convites(api, v["ciclo"])
+    assert novo_usado_por is None
+    assert novo_usado_em is None
+    assert novo_cancelado_em is None
+    if primeiro == "aceitar":
+        assert aceitar.status_code == 200, aceitar.text
+        assert _participantes(api, v["ciclo"]) == [convidado]
+        assert antigo_usado_por == convidado
+        assert antigo_usado_em is not None
+        assert antigo_cancelado_em is None
+    else:
+        assert aceitar.status_code == 400, aceitar.text
+        assert aceitar.json()["error"] == "invalid_invite_code"
+        assert _participantes(api, v["ciclo"]) == []
+        assert antigo_usado_por is None
+        assert antigo_usado_em is None
+        assert antigo_cancelado_em is not None
+
+
 @pytest.mark.parametrize("primeiro", ["remover", "lancar"])
 def test_lancar_gasto_enquanto_o_convidado_e_removido(api, monkeypatch, primeiro):
     """(6) `POST /dias/{id}/gastos` do convidado junto com a remoção dele.
