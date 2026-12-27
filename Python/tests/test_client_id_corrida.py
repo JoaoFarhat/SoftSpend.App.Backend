@@ -302,8 +302,8 @@ def test_lote_misto_cuja_leitura_nao_ve_os_comuns_grava_o_exclusivo(
 def test_lote_com_pedido_sem_client_id_na_corrida_grava_o_dia_uma_vez(
     ambiente, criados, monkeypatch  # noqa: F811
 ):
-    """Dia sem `client_id` também foi desfeito pelo savepoint: a segunda
-    tentativa o grava, uma vez só."""
+    """Dia sem `client_id` inserido antes do conflito sai junto no savepoint:
+    a segunda tentativa o grava, uma vez só."""
     client, ciclo, dia, _ = criados
 
     _corrida_lote(monkeypatch)
@@ -311,15 +311,15 @@ def test_lote_com_pedido_sem_client_id_na_corrida_grava_o_dia_uma_vez(
     resposta = client.post(
         f"/ciclos/{ciclo['id']}/dias/lote",
         json=[
-            _dia_payload(dia["client_id"], "2026-11-01T00:00:00Z"),
             {"data": "2026-11-02T00:00:00Z"},
+            _dia_payload(dia["client_id"], "2026-11-01T00:00:00Z"),
         ],
     )
 
     assert resposta.status_code == 200, resposta.text
     corpo = resposta.json()
-    assert corpo[0]["id"] == dia["id"]
-    assert corpo[1]["client_id"] is None
+    assert corpo[0]["client_id"] is None
+    assert corpo[1]["id"] == dia["id"]
     assert ambiente.session.query(models.Dia).count() == 2
 
 
