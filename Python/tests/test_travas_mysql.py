@@ -27,7 +27,7 @@ verdade com o InnoDB pondo os pedidos lado a lado, e os casos de
 refresh/logout conferem a rotação do refresh token com dois pedidos realmente
 simultâneos. Ao final ficam as primeiras gravações que dependem de
 "insert, `IntegrityError` e releitura": primeira consulta da assinatura,
-fatura importada e cadastro.
+fatura importada, dois gastos iguais casando a mesma compra e cadastro.
 """
 
 import importlib
@@ -1936,6 +1936,82 @@ def test_mesma_fatura_importada_gravada_ao_mesmo_tempo(api, monkeypatch):
             {"id": user_id},
         ).one()
     assert tuple(contagens) == (1, 1, 3, 3)
+
+
+def test_dois_gastos_iguais_casando_a_mesma_compra_ao_mesmo_tempo(api, monkeypatch):
+    """Dois `POST /dias/{id}/gastos` do mesmo valor e dia, uma compra na fatura.
+
+    É o app sincronizando duas compras iguais. Os dois pedidos param na
+    `_Barreira` depois da leitura sem trava do dia: as duas fotos do
+    REPEATABLE READ são de antes de qualquer vínculo. Quem pega a trava da
+    viagem primeiro casa o gasto com a compra; o outro, ao receber a trava,
+    ainda vê a compra livre na foto antiga, e o insert do vínculo esbarra no
+    único `uix_expense_match_transaction`. Antes isso desfazia o pedido
+    inteiro (500 e gasto perdido); agora só o vínculo é desfeito e o segundo
+    gasto fica `PENDENTE`.
+    """
+    dono = api.usuario("dono")
+    v = _viagem(api, dono, dias=1)
+    (dia,) = v["dias"]
+    fatura = api.como(dono).post(
+        "/api/faturas",
+        json={
+            "emissor": "Banco Teste",
+            "final_cartao": "4321",
+            "vencimento": "2026-11-20",
+            "total_fatura": "42.00",
+            "compras": [
+                {
+                    "indice": 0,
+                    "data": "2026-11-01",
+                    "descricao": "ALMOCO",
+                    "valor": "42.00",
+                }
+            ],
+        },
+    )
+    assert fatura.status_code == 200, fatura.text
+    barreira = _Barreira(monkeypatch)
+
+    primeira, segunda = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(dono).post(
+            f"/dias/{dia}/gastos", json=_corpo_gasto("42.00") | {"client_id": "g-a"}
+        ),
+        lambda: api.como(dono).post(
+            f"/dias/{dia}/gastos", json=_corpo_gasto("42.00") | {"client_id": "g-b"}
+        ),
+    )
+
+    assert primeira.status_code == 200, primeira.text
+    assert segunda.status_code == 200, segunda.text
+    assert primeira.json()["id"] != segunda.json()["id"]
+    assert sorted(
+        resposta.json()["open_finance_status"] for resposta in (primeira, segunda)
+    ) == ["AUTO_MATCHED", "PENDENTE"]
+    gastos = _gastos(api, v["ciclo"])
+    assert sorted(cid for _, _, cid, _ in gastos) == ["g-a", "g-b"]
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("84.00")
+    assert saldos == {dia: Decimal("16.00")}
+
+    with api.engine.connect() as conexao:
+        vinculos = list(
+            conexao.execute(
+                text(
+                    "SELECT m.gasto_id FROM expense_transaction_matches m "
+                    "JOIN credit_card_transactions t "
+                    "ON m.cartao_transacao_id = t.id WHERE t.user_id = :id"
+                ),
+                {"id": dono},
+            ).scalars()
+        )
+    vinculado = next(
+        resposta.json()["id"]
+        for resposta in (primeira, segunda)
+        if resposta.json()["open_finance_status"] == "AUTO_MATCHED"
+    )
+    assert vinculos == [vinculado]
 
 
 def test_dois_cadastros_com_o_mesmo_email_ao_mesmo_tempo(api, monkeypatch):
