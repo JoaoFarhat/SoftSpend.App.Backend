@@ -23,10 +23,34 @@ USER_A = "user-a"
 AGORA = datetime(2026, 12, 27, 15, 0, 0)
 AGORA_Z = "2026-12-27T15:00:00Z"
 
-# Tabela da §6 da spec: (enviado, gravado/devolvido). `None` = sem a chave.
-TABELA = [
+AUSENTE_NA_REQUISICAO = object()
+
+# Tabela da §6 da spec original: (enviado, gravado/devolvido).
+TABELA_SPEC_ORIGINAL = [
+    pytest.param(
+        "2026-12-27T14:00:00Z", "2026-12-27T14:00:00Z", id="spec-utc"
+    ),
+    pytest.param(
+        "2026-12-27T15:04:59Z", "2026-12-27T15:04:59Z", id="spec-futuro-dentro"
+    ),
+    pytest.param("2026-12-27T15:05:01Z", AGORA_Z, id="spec-futuro-demais"),
+    pytest.param(
+        "2025-12-01T10:00:00Z", "2025-12-01T10:00:00Z", id="spec-passado-dentro"
+    ),
+    pytest.param("2025-11-01T10:00:00Z", AGORA_Z, id="spec-passado-demais"),
+    pytest.param(
+        "2026-12-27T11:00:00-03:00", "2026-12-27T14:00:00Z", id="spec-com-fuso"
+    ),
+    pytest.param(
+        "2026-12-27T14:00:00.987Z", "2026-12-27T14:00:00Z", id="spec-com-fracao"
+    ),
+    pytest.param(AUSENTE_NA_REQUISICAO, AGORA_Z, id="spec-sem-chave"),
+    pytest.param(None, AGORA_Z, id="spec-null"),
+]
+
+TABELA_EXTRAS_SERVIDOR = [
     # 1. App antigo, sem a chave: hora do servidor.
-    pytest.param(None, AGORA_Z, id="sem-chave"),
+    pytest.param(AUSENTE_NA_REQUISICAO, AGORA_Z, id="sem-chave"),
     # 2. Hora plausível em UTC: fica, sem a fração de segundo.
     pytest.param("2026-12-27T14:30:00.789Z", "2026-12-27T14:30:00Z", id="utc-com-fracao"),
     # 3. Com fuso: convertida para UTC.
@@ -42,6 +66,8 @@ TABELA = [
     # 8. Mais de 400 dias antes: hora do servidor.
     pytest.param("2025-11-22T14:59:59Z", AGORA_Z, id="passado-demais"),
 ]
+
+TABELA = TABELA_SPEC_ORIGINAL + TABELA_EXTRAS_SERVIDOR
 
 
 @pytest.fixture
@@ -117,12 +143,12 @@ def _gasto_payload(client_id="gasto-1", **kwargs):
     return payload
 
 
-def _sem_none(payload: dict) -> dict:
-    return {k: v for k, v in payload.items() if v is not None}
+def _sem_ausente(payload: dict) -> dict:
+    return {k: v for k, v in payload.items() if v is not AUSENTE_NA_REQUISICAO}
 
 
 def _criar_ciclo(client, **kwargs) -> dict:
-    resposta = client.post("/ciclos", json=_sem_none(_ciclo_payload(**kwargs)))
+    resposta = client.post("/ciclos", json=_sem_ausente(_ciclo_payload(**kwargs)))
     assert resposta.status_code == 200, resposta.text
     return resposta.json()
 
@@ -138,7 +164,7 @@ def _criar_dia(client, ciclo_id: int) -> dict:
 
 def _criar_gasto(client, dia_id: int, **kwargs) -> dict:
     resposta = client.post(
-        f"/dias/{dia_id}/gastos", json=_sem_none(_gasto_payload(**kwargs))
+        f"/dias/{dia_id}/gastos", json=_sem_ausente(_gasto_payload(**kwargs))
     )
     assert resposta.status_code == 200, resposta.text
     return resposta.json()
@@ -165,7 +191,11 @@ def test_resolver_criado_em_segue_a_tabela(enviado, esperado):
 
     from services.hora_do_lancamento import resolver_criado_em
 
-    hora = None if enviado is None else TypeAdapter(datetime).validate_python(enviado)
+    hora = (
+        None
+        if enviado is None or enviado is AUSENTE_NA_REQUISICAO
+        else TypeAdapter(datetime).validate_python(enviado)
+    )
     resultado = resolver_criado_em(hora, AGORA)
     assert resultado.tzinfo is None
     assert resultado.microsecond == 0

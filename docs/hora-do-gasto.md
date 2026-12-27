@@ -4,11 +4,6 @@ Cópia da parte do servidor da spec `docs/hora-do-gasto.md` do repositório do
 app iOS (`JoaoFarhat/SoftSpend.App.Front.IOS`). A numeração segue a original
 (§2 a §4 e a tabela da §6); a parte dos apps (§5, §7 e §8) fica só lá.
 
-> Nesta rodada o repositório do iPhone não estava legível, então o texto
-> abaixo foi escrito a partir da tarefa e do registro da decisão (27/12). As
-> regras são as mesmas; se a redação da original divergir, vale a original e
-> esta cópia deve ser atualizada.
-
 ## 1. Problema
 
 Até aqui o gasto e a viagem não tinham hora no servidor. Cada app gravava como
@@ -37,9 +32,13 @@ sincronização, não com a do lançamento.
 
 Os limites são inclusivos (exatamente 5 min ou 400 dias ainda valem). A regra
 **corrige e nunca recusa**: um `422` levaria o gasto ao "parado" da fila do
-app. Pelo mesmo motivo, `criado_em` ilegível no corpo (texto que não é data,
-número fora de faixa) vale como ausente. `agora` é a hora do servidor
-(`_agora_utc`, trocada nos testes).
+app. `agora` é a hora do servidor (`_agora_utc`, trocada nos testes).
+
+**Desvio deliberado da original:** a original diz que `criado_em` ilegível é
+o `422` do Pydantic, mas o servidor o trata como ausente
+(`dtos.tipos.validador_hora_tolerante`), porque um `422` manda o gasto para o
+"não foi possível enviar" da fila do app (a própria decisão 3 da spec). O app
+nunca manda data ilegível, então nada muda para ele.
 
 ## 4. API
 
@@ -60,8 +59,27 @@ número fora de faixa) vale como ausente. `agora` é a hora do servidor
 
 ## 6. Tabela de teste
 
-`agora` fixo em `2026-12-27T15:00:00Z`; vale igual para o gasto e para a
-viagem (`Python/tests/test_hora_do_gasto.py`).
+`agora` fixo em `2026-12-27T15:00:00Z`; os vetores valem igual para o gasto e
+para a viagem (`Python/tests/test_hora_do_gasto.py`). Esta é a tabela da spec
+original (`Gravado` é o instante UTC sem fuso no banco; na resposta da API ele
+sai com `Z`):
+
+| `criado_em` enviado | Gravado |
+| --- | --- |
+| `2026-12-27T14:00:00Z` | `2026-12-27T14:00:00` |
+| `2026-12-27T15:04:59Z` | igual ao enviado |
+| `2026-12-27T15:05:01Z` | `2026-12-27T15:00:00` (hora do servidor) |
+| `2025-12-01T10:00:00Z` (391 dias antes) | igual ao enviado |
+| `2025-11-01T10:00:00Z` (421 dias antes) | `2026-12-27T15:00:00` |
+| `2026-12-27T11:00:00-03:00` | `2026-12-27T14:00:00` (convertido para UTC) |
+| `2026-12-27T14:00:00.987Z` | `2026-12-27T14:00:00` |
+| sem a chave / `null` | `2026-12-27T15:00:00` |
+
+### Casos extras do servidor
+
+Os vetores abaixo já existiam no servidor e continuam valendo: fecham os
+limites inclusivos de 5 minutos e 400 dias e cobrem variantes de formato. Aqui
+o resultado aparece na forma devolvida pela API, com `Z`.
 
 | # | Enviado em `criado_em` | Gravado / devolvido |
 | --- | --- | --- |
