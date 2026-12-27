@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Numeric, String, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, DateTime, Integer, Numeric, String, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -16,6 +16,9 @@ class Ciclo(Base):
     # Moeda da viagem (informativa: valor_total, diaria e gasto_total seguem
     # em reais). Migration c1e5a7b3d9f2.
     moeda = Column(String(3), nullable=False, default="BRL", server_default="BRL")
+    # Hora em que a viagem foi criada, UTC sem fuso (`docs/hora-do-gasto.md`).
+    # Vazio = viagem de antes da coluna. Migration a8d2f4c6e0b3.
+    criado_em = Column(DateTime, nullable=True)
 
     id_usuario = Column(String(36), ForeignKey("users.id"))
 

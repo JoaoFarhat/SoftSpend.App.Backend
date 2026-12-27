@@ -1,8 +1,14 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
-from dtos.tipos import arredondar_monetario, validador_monetario, validar_moeda
+from dtos.tipos import (
+    arredondar_monetario,
+    validador_hora_tolerante,
+    validador_monetario,
+    validar_moeda,
+)
 
 
 class CicloRequest(BaseModel):
@@ -15,8 +21,13 @@ class CicloRequest(BaseModel):
     # POST vira "BRL"; ausente no PUT mantém a gravada; `null` no PUT volta a
     # "BRL" (ver `ciclo_repository.update_ciclo`).
     moeda: Optional[str] = None
+    # Hora em que o aparelho criou a viagem (`docs/hora-do-gasto.md`). Só o
+    # POST lê, com o limite de `services/hora_do_lancamento.py` (nunca 422);
+    # o PUT ignora a chave.
+    criado_em: Optional[datetime] = None
 
     _arredondar = validador_monetario("valor_total", "diaria")
+    _hora = validador_hora_tolerante("criado_em")
 
     @field_validator("moeda", mode="before")
     @classmethod

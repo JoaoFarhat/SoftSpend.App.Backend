@@ -17,6 +17,7 @@ from repositories import (
 from services import (
     acesso_ciclo,
     dia_service,
+    hora_do_lancamento,
     open_finance_reconciliation_service,
     storage_service,
 )
@@ -90,6 +91,11 @@ def criar_gasto(db: Session, dia_id: int, gasto: GastoRequest, user_id: str):
         valor_original=gasto.valor_original,
         cotacao=gasto.cotacao,
         pago_por=gasto.pago_por,
+        # Depois da busca por `client_id`: o reenvio devolve o existente sem
+        # trocar a hora (`docs/hora-do-gasto.md`).
+        criado_em=hora_do_lancamento.resolver_criado_em(
+            gasto.criado_em, hora_do_lancamento._agora_utc()
+        ),
     )
 
     try:
