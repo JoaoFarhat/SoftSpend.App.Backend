@@ -54,8 +54,8 @@ def test_job_migrations_mysql_sobe_mysql_8_e_roda_as_migrations():
     comando = passo[passo.index("run: >-") :]
     assert "python3 -m pytest -q" in comando
     assert "tests/test_migrations_mysql.py" in comando
-    # As travas (FOR UPDATE) só existem no MySQL: o curinga inclui tanto o
-    # arquivo único de hoje quanto os arquivos por assunto se ele for dividido.
+    # As travas (FOR UPDATE) só existem no MySQL: o curinga inclui tanto os
+    # arquivos por assunto quanto um novo que apareça depois.
     assert "tests/test_travas_mysql*.py" in comando
 
 

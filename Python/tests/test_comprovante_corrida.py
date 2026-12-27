@@ -263,7 +263,8 @@ def test_remover_com_nota_trocada_por_outro_pedido_apaga_a_atual(
 # O convidado confere o acesso sem trava (`buscar_gasto`); antes de travar o
 # gasto, trava a viagem e relê a participação com trava. Aqui (SQLite, sem
 # `FOR UPDATE`) a remoção é feita por outra sessão no meio do pedido; a
-# corrida de verdade, nas duas ordens, está em `test_travas_mysql.py`.
+# corrida de verdade, nas duas ordens, está em
+# `test_travas_mysql_viagem_compartilhada.py`.
 
 
 def _convidado_no_gasto_do_dono(ambiente) -> dict:

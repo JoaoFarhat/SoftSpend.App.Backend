@@ -10,7 +10,8 @@ Aqui a corrida é simulada gravando o vínculo "do outro pedido" entre a busca
 e a gravação: a busca devolve a compra ainda livre e, logo depois, a compra
 passa a ter dono. O gasto do pedido fica `PENDENTE` nesta vez (a próxima
 conciliação acerta) e o resto do pedido é gravado. O caso de verdade, com
-dois pedidos em duas conexões, está em `test_travas_mysql.py`.
+dois pedidos em duas conexões, está em
+`test_travas_mysql_assinatura_fatura_cadastro.py`.
 """
 
 from datetime import datetime, timezone
