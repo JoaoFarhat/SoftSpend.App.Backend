@@ -34,6 +34,16 @@ def _gastos_por_id(api: _Api, ciclo_id: int) -> dict:
     }
 
 
+def _gasto_no_banco(api: _Api, gasto_id: int) -> tuple | None:
+    """`(dia_id, valor)` do gasto, mesmo se o dia dele já tiver sumido."""
+    with api.engine.connect() as conexao:
+        linha = conexao.execute(
+            text("SELECT dia_id, valor FROM gastos_dia WHERE id = :id"),
+            {"id": gasto_id},
+        ).first()
+    return None if linha is None else tuple(linha)
+
+
 @pytest.mark.parametrize("primeiro", ["apagar", "mover"])
 def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primeiro):
     """(1) `PUT /gastos/{id}` de A para B junto com `DELETE /dias/{A}`.
@@ -88,6 +98,122 @@ def test_mover_gasto_enquanto_o_dia_de_origem_e_apagado(api, monkeypatch, primei
         assert mover.status_code == 404, mover.text
         assert gastos == {fica["id"]: dia_b}
         assert gasto_total == Decimal("5.00")
+
+
+@pytest.mark.parametrize("primeiro", ["apagar", "mover"])
+def test_mover_gasto_enquanto_o_dia_de_destino_e_apagado(api, monkeypatch, primeiro):
+    """`PUT /gastos/{id}` de A para B junto com `DELETE /dias/{B}`.
+
+    O convidado move o gasto e o dono apaga o dia de destino (contas
+    diferentes para a ordem ser fixada, uma rodada em cada ordem). Se o
+    DELETE pega a viagem primeiro, B some antes do PUT travar os dias: o PUT
+    recebe 404 "Dia não encontrado" e o gasto continua em A, sem desconto
+    novo no saldo. Se o PUT pega a viagem primeiro, o gasto já está em B
+    quando o DELETE lê os gastos com trava e sai junto com o dia. Nos dois,
+    nada de deadlock e as contas fecham.
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_a, dia_b = v["dias"]
+    cliente = api.como(dono)
+    movido = _gasto(cliente, dia_a, "30.00")
+    fica_a = _gasto(cliente, dia_a, "10.00")
+    _gasto(cliente, dia_b, "5.00")
+    barreira = _Barreira(
+        monkeypatch, primeiro=convidado if primeiro == "mover" else dono
+    )
+
+    mover, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).put(
+            f"/gastos/{movido['id']}", json=_corpo_gasto("30.00", dia_b)
+        ),
+        lambda: api.como(dono).delete(f"/dias/{dia_b}"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    if primeiro == "mover":
+        assert mover.status_code == 200, mover.text
+        assert _gasto_no_banco(api, movido["id"]) is None
+        assert _gastos_por_id(api, v["ciclo"]) == {
+            fica_a["id"]: (dia_a, Decimal("10.00"))
+        }
+        assert gasto_total == Decimal("10.00")
+        assert saldos == {dia_a: Decimal("90.00")}
+    else:
+        assert mover.status_code == 404, mover.text
+        assert mover.json()["error"] == "Dia não encontrado"
+        assert _gasto_no_banco(api, movido["id"]) == (dia_a, Decimal("30.00"))
+        assert _gastos_por_id(api, v["ciclo"]) == {
+            movido["id"]: (dia_a, Decimal("30.00")),
+            fica_a["id"]: (dia_a, Decimal("10.00")),
+        }
+        assert gasto_total == Decimal("40.00")
+        assert saldos == {dia_a: Decimal("60.00")}
+
+
+@pytest.mark.parametrize("primeiro", ["apagar", "lancar"])
+def test_lancar_gasto_enquanto_o_dia_dele_e_apagado(api, monkeypatch, primeiro):
+    """`POST /dias/{X}/gastos` junto com `DELETE /dias/{X}`.
+
+    O convidado lança e o dono apaga o próprio dia (contas diferentes para
+    fixar a ordem, uma rodada em cada). Se o DELETE pega a viagem primeiro,
+    o lançamento não acha mais o dia depois da trava, recebe 404 e não grava
+    linha nenhuma. Se o lançamento pega a viagem primeiro, o gasto novo —
+    fora da foto do REPEATABLE READ do DELETE — entra na soma lida com trava
+    e sai junto com o dia; sem isso o MySQL recusaria apagar o dia com um
+    gasto dentro (FK sem `ON DELETE CASCADE`, 500).
+    """
+    dono = api.usuario("dono")
+    convidado = api.usuario("convidado")
+    v = _viagem(api, dono)
+    _convidar(api, v["ciclo"], convidado)
+    dia_alvo, dia_outro = v["dias"]
+    cliente = api.como(dono)
+    _gasto(cliente, dia_alvo, "10.00")
+    fica_outro = _gasto(cliente, dia_outro, "5.00")
+    client_id_novo = f"gasto-{uuid.uuid4().hex[:12]}"
+    barreira = _Barreira(
+        monkeypatch, primeiro=dono if primeiro == "apagar" else convidado
+    )
+
+    lancar, apagar = _ao_mesmo_tempo(
+        barreira,
+        lambda: api.como(convidado).post(
+            f"/dias/{dia_alvo}/gastos",
+            json={
+                "client_id": client_id_novo,
+                "titulo": "Táxi",
+                "valor": "20.00",
+                "categoria": "TRANSPORTE",
+            },
+        ),
+        lambda: api.como(dono).delete(f"/dias/{dia_alvo}"),
+    )
+
+    assert apagar.status_code == 204, apagar.text
+    if primeiro == "lancar":
+        assert lancar.status_code == 200, lancar.text
+    else:
+        assert lancar.status_code == 404, lancar.text
+    with api.engine.connect() as conexao:
+        dia_existe = conexao.execute(
+            text("SELECT COUNT(*) FROM dias WHERE id = :id"), {"id": dia_alvo}
+        ).scalar_one()
+        gasto_novo_existe = conexao.execute(
+            text("SELECT COUNT(*) FROM gastos_dia WHERE client_id = :client_id"),
+            {"client_id": client_id_novo},
+        ).scalar_one()
+    assert (dia_existe, gasto_novo_existe) == (0, 0)
+    assert _gastos_por_id(api, v["ciclo"]) == {
+        fica_outro["id"]: (dia_outro, Decimal("5.00"))
+    }
+    gasto_total, saldos = _confere_contas(api, v["ciclo"])
+    assert gasto_total == Decimal("5.00")
+    assert saldos == {dia_outro: Decimal("95.00")}
 
 
 @pytest.mark.parametrize("primeiro", ["apagar", "lancar"])
