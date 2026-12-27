@@ -736,13 +736,6 @@ def test_dois_dias_com_o_mesmo_client_id_ao_mesmo_tempo(api, monkeypatch):
     assert _dias(api, v["ciclo"]) == [(primeira.json()["id"], client_id)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lote misto leva 500: o savepoint desfaz também o client_id "
-        "exclusivo do pedido que perde a corrida"
-    ),
-)
 def test_dois_lotes_de_dias_com_client_ids_cruzados_ao_mesmo_tempo(
     api, monkeypatch
 ):
