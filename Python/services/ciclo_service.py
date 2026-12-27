@@ -12,7 +12,7 @@ from repositories import (
     gasto_repository,
     participante_repository,
 )
-from services import acesso_ciclo, assinatura_service
+from services import acesso_ciclo, assinatura_service, hora_do_lancamento
 from fastapi import HTTPException
 
 
@@ -31,6 +31,11 @@ def montar_ciclo(ciclo: CicloRequest) -> models.Ciclo:
         diaria=ciclo.diaria,
         gasto_total=0,
         moeda=ciclo.moeda or MOEDA_PADRAO,
+        # Só é montado depois da busca por `client_id` em `_criar_ciclo`: o
+        # reenvio devolve a viagem existente sem trocar a hora.
+        criado_em=hora_do_lancamento.resolver_criado_em(
+            ciclo.criado_em, hora_do_lancamento._agora_utc()
+        ),
     )
 
 

@@ -1,19 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict
 
-
-def validador_utc(*campos: str):
-    """`field_validator` 'before': datas do banco (UTC sem fuso) saem com fuso."""
-
-    @field_validator(*campos, mode="before")
-    @classmethod
-    def _validar(cls, v):
-        if isinstance(v, datetime) and v.tzinfo is None:
-            return v.replace(tzinfo=timezone.utc)
-        return v
-
-    return _validar
+# Mora em `dtos.tipos` (o `GastoResponse` também usa e importar daqui faria
+# ciclo de import); fica reexportado para quem já importava deste módulo.
+from dtos.tipos import validador_utc  # noqa: F401
 
 
 class ParticipanteResponse(BaseModel):
