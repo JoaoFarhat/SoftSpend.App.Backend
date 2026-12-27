@@ -1,3 +1,4 @@
+import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -5,6 +6,7 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
@@ -12,6 +14,8 @@ from database import transacional
 from dtos.open_finance import ExpenseTransactionMatchResponse
 from repositories import open_finance_repository
 from services.dia_calendario import data_do_dia
+
+logger = logging.getLogger(__name__)
 
 STATUS_AUTO_MATCHED = "AUTO_MATCHED"
 STATUS_REVIEW = "REVIEW"
@@ -226,9 +230,22 @@ def conciliar_gasto(
     else:
         return None
 
-    match = open_finance_repository.criar_match(
-        db, gasto, transacao, status=status, score=score
-    )
+    # A busca acima é leitura comum: no MySQL (REPEATABLE READ) ela usa a foto
+    # tirada antes da trava da viagem e não vê o vínculo que outro pedido acabou
+    # de gravar para a mesma compra (ou para este gasto). O savepoint isola o
+    # insert: se ele esbarrar no único, só ele é desfeito — o gasto e a fatura
+    # do pedido continuam — e o gasto fica `PENDENTE` nesta vez; a próxima
+    # conciliação acerta.
+    try:
+        with db.begin_nested():
+            match = open_finance_repository.criar_match(
+                db, gasto, transacao, status=status, score=score
+            )
+    except IntegrityError:
+        logger.info("vínculo já gravado por outro pedido (gasto %s)", gasto.id)
+        if transacoes is not None:
+            transacoes.remover(transacao)
+        return None
     gasto.open_finance_match = match
     transacao.open_finance_match = match
     if transacoes is not None:
