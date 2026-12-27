@@ -1972,18 +1972,26 @@ def test_logout_e_refresh_do_mesmo_token_ao_mesmo_tempo(
     user_id, email = _usuario_com_senha(api, "refresh", "Senha123!")
     sessao = _login_de_verdade(api, user_id, email, "Senha123!")
     if primeiro == "refresh":
+        # Trocar o `id` deixa a entrada antiga marcada como apagada no índice
+        # de `token_hash` até o purge do InnoDB. Com o mesmo hash, a busca
+        # passaria por ela e travaria também o gap, um deadlock que a API nunca
+        # tem (lá o `id` não muda). O hash novo tira a entrada do caminho.
+        token_novo = f"refresh-{uuid.uuid4().hex}"
         with api.engine.begin() as conexao:
             atualizados = conexao.execute(
                 text(
-                    "UPDATE refresh_tokens SET id = :id_alto "
+                    "UPDATE refresh_tokens "
+                    "SET id = :id_alto, token_hash = :hash_novo "
                     "WHERE token_hash = :hash"
                 ),
                 {
                     "id_alto": "ffffffff-ffff-4fff-bfff-ffffffffffff",
+                    "hash_novo": _hash_refresh(token_novo),
                     "hash": _hash_refresh(sessao["refresh_token"]),
                 },
             ).rowcount
         assert atualizados == 1
+        sessao["refresh_token"] = token_novo
     barreira = _BarreiraAuth(monkeypatch, primeiro=primeiro)
 
     refresh, logout = _ao_mesmo_tempo(
