@@ -50,12 +50,21 @@ def test_job_migrations_mysql_sobe_mysql_8_e_roda_as_migrations():
     assert re.search(
         r"MYSQL_TESTE_URL:\s*mysql\+pymysql://", job
     )
-    assert "pytest -q tests/test_migrations_mysql.py" in job
-    # As travas (FOR UPDATE) só existem no MySQL: o mesmo job roda os dois.
-    assert re.search(
-        r"pytest -q tests/test_migrations_mysql.py[^\n]* tests/test_travas_mysql.py",
-        job,
-    )
+    passo = job[job.index("- name: Run migrations on MySQL") :]
+    comando = passo[passo.index("run: >-") :]
+    assert "python3 -m pytest -q" in comando
+    assert "tests/test_migrations_mysql.py" in comando
+    # As travas (FOR UPDATE) só existem no MySQL: o mesmo job roda as
+    # migrations e todos os assuntos em que o arquivo de travas foi dividido.
+    assert "tests/test_travas_mysql.py" not in comando
+    for arquivo in (
+        "tests/test_travas_mysql_gastos_e_dias.py",
+        "tests/test_travas_mysql_viagem_compartilhada.py",
+        "tests/test_travas_mysql_client_id.py",
+        "tests/test_travas_mysql_sessao_e_senha.py",
+        "tests/test_travas_mysql_assinatura_fatura_cadastro.py",
+    ):
+        assert arquivo in comando
 
 
 def test_job_deploy_espera_test_e_migrations_mysql():

@@ -32,7 +32,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 # Fixture `mysql` e a proteção de banco com "teste" no nome ficam no módulo
-# comum, usado também por `test_travas_mysql.py`.
+# comum, usado também pelos `test_travas_mysql_*.py`.
 from mysql_teste import PASTA as _PASTA
 from mysql_teste import _banco_e_de_teste, mysql  # noqa: F401 (fixture)
 

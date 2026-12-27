@@ -1012,7 +1012,7 @@ Para evitar criação duplicada quando o app não recebe a resposta do `POST` (e
   `gastos_dia.dia_id` não tem `ON DELETE CASCADE` e a limpeza dos
   comprovantes depende do
   `after_delete` do ORM. Testes em `tests/test_remover_dia_corrida.py`
-  (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql.py` (job
+  (SQLite) e, num MySQL de verdade, `tests/test_travas_mysql_*.py` (job
   `migrations-mysql`; dois pedidos reais em duas threads, fixture comum em
   `tests/mysql_teste.py`).
 - As tabelas têm unique constraints por `client_id` + entidade pai:
