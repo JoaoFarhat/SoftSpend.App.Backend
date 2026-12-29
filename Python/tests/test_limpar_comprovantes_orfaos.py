@@ -26,6 +26,7 @@ KEY_EM_USO = f"comprovantes/{USUARIO_SIGILO}/nota-em-uso-sigilosa.jpg"
 KEY_ORFA_VELHA = f"comprovantes/{USUARIO_SIGILO}/nota-orfa-velha-sigilosa.jpg"
 KEY_ORFA_NOVA = f"comprovantes/{USUARIO_SIGILO}/nota-orfa-nova-sigilosa.jpg"
 KEY_ORFA_NO_LIMITE = f"comprovantes/{USUARIO_SIGILO}/nota-orfa-no-limite.jpg"
+KEY_ORFA_91_DIAS = f"comprovantes/{USUARIO_SIGILO}/nota-orfa-91-dias.jpg"
 
 
 def _objeto(tamanho: int, modificado: datetime) -> dict:
@@ -158,6 +159,7 @@ def _sem_sigilo_na_saida(saida: str) -> None:
         KEY_ORFA_VELHA,
         KEY_ORFA_NOVA,
         KEY_ORFA_NO_LIMITE,
+        KEY_ORFA_91_DIAS,
         USUARIO_SIGILO,
         "comprovantes/",
     ):
@@ -182,6 +184,91 @@ def test_sem_apagar_so_conta_orfa_velha_e_preserva_todos_os_objetos(
         "comprovantes_em_uso=1",
         "orfas=1",
         "bytes_orfas=300",
+        "orfas_ate_30_dias=1",
+        "orfas_31_a_90_dias=0",
+        "orfas_mais_de_90_dias=0",
+        "orfas_mais_nova_dias=1",
+    ]
+    _sem_sigilo_na_saida(capturado.out)
+
+
+def test_faixas_de_idade_respeitam_os_limites_de_30_e_90_dias(
+    sessao, monkeypatch, capsys
+):
+    falso = _S3Falso(
+        {
+            KEY_ORFA_VELHA: _objeto(1, AGORA - timedelta(days=30)),
+            KEY_ORFA_NOVA: _objeto(1, AGORA - timedelta(days=31)),
+            KEY_ORFA_NO_LIMITE: _objeto(1, AGORA - timedelta(days=90)),
+            KEY_ORFA_91_DIAS: _objeto(1, AGORA - timedelta(days=91)),
+        }
+    )
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao) == 0
+
+    capturado = capsys.readouterr()
+    assert capturado.err == ""
+    assert capturado.out.splitlines() == [
+        "objetos_lidos=4",
+        "comprovantes_em_uso=0",
+        "orfas=4",
+        "bytes_orfas=4",
+        "orfas_ate_30_dias=1",
+        "orfas_31_a_90_dias=2",
+        "orfas_mais_de_90_dias=1",
+        "orfas_mais_nova_dias=30",
+    ]
+    _sem_sigilo_na_saida(capturado.out)
+
+
+def test_orfa_mais_nova_dias_eh_a_idade_em_dias_inteiros(
+    sessao, monkeypatch, capsys
+):
+    falso = _S3Falso(
+        {
+            KEY_ORFA_VELHA: _objeto(1, AGORA - timedelta(days=2, hours=23)),
+            KEY_ORFA_NOVA: _objeto(1, AGORA - timedelta(days=10, hours=1)),
+            KEY_ORFA_NO_LIMITE: _objeto(1, AGORA - timedelta(days=100)),
+        }
+    )
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao) == 0
+
+    saida = capsys.readouterr().out
+    assert "orfas=3" in saida
+    assert "orfas_ate_30_dias=2" in saida
+    assert "orfas_31_a_90_dias=0" in saida
+    assert "orfas_mais_de_90_dias=1" in saida
+    assert "orfas_mais_nova_dias=2" in saida
+    _sem_sigilo_na_saida(saida)
+
+
+def test_sem_orfas_imprime_zero_nas_faixas_e_traco_na_mais_nova(
+    sessao, monkeypatch, capsys
+):
+    falso = _S3Falso(
+        {
+            KEY_ORFA_NOVA: _objeto(500, NOVO),
+            KEY_ORFA_NO_LIMITE: _objeto(700, NO_LIMITE),
+        }
+    )
+    _configurar_storage(monkeypatch, falso)
+
+    assert _rodar(sessao) == 0
+
+    capturado = capsys.readouterr()
+    assert capturado.err == ""
+    assert capturado.out.splitlines() == [
+        "objetos_lidos=2",
+        "comprovantes_em_uso=0",
+        "orfas=0",
+        "bytes_orfas=0",
+        "orfas_ate_30_dias=0",
+        "orfas_31_a_90_dias=0",
+        "orfas_mais_de_90_dias=0",
+        "orfas_mais_nova_dias=-",
     ]
     _sem_sigilo_na_saida(capturado.out)
 

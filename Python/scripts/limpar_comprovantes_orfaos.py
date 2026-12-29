@@ -12,12 +12,12 @@ um envio que ainda está em andamento.
 
 Sem `--apagar`, só conta. Com `--apagar`, a remoção é feita em lotes pelo
 `storage_service.remover_comprovantes`, o mesmo caminho usado pela API. A
-saída traz só contagens e bytes — nunca uma key, id de usuário ou nome de
-arquivo. Depois de apagar, uma segunda listagem confirma que as órfãs
-sumiram: como `remover_comprovantes` só registra as falhas e segue, essa
-conferência é o que faz uma remoção recusada pelo S3 sair com código 1. Sai
-0 quando termina sem erro, 1 em erro do S3 e 2 quando `S3_BUCKET` não está
-configurado.
+saída traz só contagens, bytes e faixas de idade — nunca uma key, id de
+usuário ou nome de arquivo. Depois de apagar, uma segunda listagem confirma
+que as órfãs sumiram: como `remover_comprovantes` só registra as falhas e
+segue, essa conferência é o que faz uma remoção recusada pelo S3 sair com
+código 1. Sai 0 quando termina sem erro, 1 em erro do S3 e 2 quando
+`S3_BUCKET` não está configurado.
 
 Atenção: o conjunto de keys em uso vem do banco apontado pelo `.env`. Se
 esse `.env` estiver errado ou o banco estiver vazio, comprovantes verdadeiros
@@ -46,6 +46,7 @@ MAX_KEYS_POR_LOTE = 500
 class ObjetoOrfao:
     key: str
     tamanho: int
+    idade_dias: int
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,8 @@ def listar_orfaos(
     cliente, bucket: str, em_uso: set[str], agora: datetime
 ) -> tuple[int, list[ObjetoOrfao]]:
     """Percorre todas as páginas de `comprovantes/` e separa as órfãs velhas."""
-    limite = _como_utc(agora) - IDADE_MINIMA_ORFA
+    agora_utc = _como_utc(agora)
+    limite = agora_utc - IDADE_MINIMA_ORFA
 
     objetos_lidos = 0
     orfaos = []
@@ -125,9 +127,18 @@ def listar_orfaos(
             if not key or key in em_uso:
                 continue
             modificado = objeto.get("LastModified")
-            if modificado is None or _como_utc(modificado) >= limite:
+            if modificado is None:
                 continue
-            orfaos.append(ObjetoOrfao(key, int(objeto.get("Size") or 0)))
+            modificado_utc = _como_utc(modificado)
+            if modificado_utc >= limite:
+                continue
+            orfaos.append(
+                ObjetoOrfao(
+                    key,
+                    int(objeto.get("Size") or 0),
+                    (agora_utc - modificado_utc).days,
+                )
+            )
 
     return objetos_lidos, orfaos
 
@@ -153,11 +164,16 @@ def keys_presentes(cliente, bucket: str, keys: set[str]) -> set[str]:
 
 
 def linhas_da_varredura(varredura: Varredura, *, apagar: bool) -> list[str]:
+    idades = [objeto.idade_dias for objeto in varredura.orfaos]
     linhas = [
         f"objetos_lidos={varredura.objetos_lidos}",
         f"comprovantes_em_uso={varredura.comprovantes_em_uso}",
         f"orfas={varredura.total_orfaos}",
         f"bytes_orfas={varredura.bytes_orfaos}",
+        f"orfas_ate_30_dias={sum(1 for idade in idades if idade <= 30)}",
+        f"orfas_31_a_90_dias={sum(1 for idade in idades if 31 <= idade <= 90)}",
+        f"orfas_mais_de_90_dias={sum(1 for idade in idades if idade > 90)}",
+        f"orfas_mais_nova_dias={min(idades) if idades else '-'}",
     ]
     if apagar:
         linhas.append(f"remocao_solicitada={varredura.total_orfaos}")
