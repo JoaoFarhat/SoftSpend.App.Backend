@@ -274,8 +274,6 @@ def _assert_contrato_ciclo(corpo: dict):
     assert set(corpo) == CHAVES_CICLO
     assert "quem_pediu" not in corpo
     assert "dono" not in corpo
-    # Também não entram no OpenAPI: são anotações internas da montagem.
-    assert set(CicloResponse.model_json_schema().get("properties", {})) == CHAVES_CICLO
 
 
 def _assert_total_ciclo(corpo: dict, esperado: Decimal):
@@ -331,6 +329,10 @@ def test_cada_um_ve_so_o_seu_total_nas_cinco_rotas_da_viagem(ambiente):
     ciclo_id = v["ciclo"]
     dono = ambiente.como(DONO)
     convidado = ambiente.como(CONVIDADO)
+
+    # As anotações internas não viram contrato nem no OpenAPI da aplicação.
+    schema_ciclo = ambiente.app.openapi()["components"]["schemas"]["CicloResponse"]
+    assert set(schema_ciclo["properties"]) == CHAVES_CICLO
 
     # `POST /ciclos`: o reenvio com o mesmo `client_id` devolve a viagem já
     # com gastos (é assim que o app recupera uma resposta perdida).
@@ -405,6 +407,35 @@ def test_csv_e_pdf_do_export_usam_o_total_de_quem_exportou(ambiente):
         )
         assert resposta_pdf.status_code == 200, resposta_pdf.text
         _assert_total_pdf(resposta_pdf.content, valor_pdf, errado)
+
+
+def test_sem_quem_pediu_o_total_volta_para_o_dono(ambiente):
+    """Montagem interna sem `quem_pediu` usa o dono no DTO e nos relatórios."""
+    v = _viagem_com_gastos(ambiente)
+    ciclo_id = v["ciclo"]
+
+    leitura = ambiente.como(DONO).get(f"/ciclos/{ciclo_id}")
+    assert leitura.status_code == 200, leitura.text
+    corpo = leitura.json()
+    # O validator recalcula; sem tirar o valor da API ele mascararia o teste.
+    corpo.pop("a_reembolsar")
+    corpo["dono"] = DONO
+    sem_quem_pediu = CicloResponse.model_validate(corpo)
+    assert sem_quem_pediu.a_reembolsar == TOTAL_DONO
+
+    # Chamadas internas antigas de `gerar_csv`/`gerar_pdf`, sem o argumento
+    # novo, seguem o mesmo fallback: o total é o do dono da viagem.
+    import models
+    from services import export_service
+
+    with ambiente.sessao() as session:
+        ciclo_db = session.get(models.Ciclo, ciclo_id)
+        _assert_total_csv(export_service.gerar_csv(ciclo_db), "92,63")
+        _assert_total_pdf(
+            export_service.gerar_pdf(ciclo_db, comprovantes="nenhum"),
+            "R$ 92,63",
+            "R$ 75,00",
+        )
 
 
 def test_zip_usa_o_total_de_quem_exportou_no_csv_e_no_pdf(ambiente):
