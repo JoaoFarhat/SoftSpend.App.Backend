@@ -94,9 +94,9 @@ def _disposicao(nome: str) -> str:
     return f"attachment; filename*=UTF-8''{quote(nome)}"
 
 
-def _responder_pacote(ciclo, request: Request) -> FileResponse:
+def _responder_pacote(ciclo, request: Request, user_id: str) -> FileResponse:
     try:
-        caminho = export_service.gerar_zip(ciclo)
+        caminho = export_service.gerar_zip(ciclo, quem_pediu=user_id)
     except export_service.ArmazenamentoIndisponivel:
         raise HTTPException(status_code=503, detail="Armazenamento de comprovantes indisponível")
     except export_service.PacoteGrandeDemais:
@@ -150,13 +150,15 @@ def exportar_ciclo(
         raise HTTPException(status_code=404, detail="Ciclo não encontrado")
 
     if formato == "zip":
-        return _responder_pacote(ciclo, request)
+        return _responder_pacote(ciclo, request, user_id)
 
     if formato == "csv":
-        conteudo = export_service.gerar_csv(ciclo)
+        conteudo = export_service.gerar_csv(ciclo, quem_pediu=user_id)
         media_type = "text/csv; charset=utf-8"
     else:
-        conteudo = export_service.gerar_pdf(ciclo, comprovantes=comprovantes)
+        conteudo = export_service.gerar_pdf(
+            ciclo, comprovantes=comprovantes, quem_pediu=user_id
+        )
         media_type = "application/pdf"
 
     nome = export_service.nome_arquivo(ciclo, formato)
@@ -207,10 +209,10 @@ def enviar_relatorio_por_email(
     limite_email.conferir_vaga(db, user_id)
 
     if corpo.formato == "csv":
-        anexo = export_service.gerar_csv(ciclo)
+        anexo = export_service.gerar_csv(ciclo, quem_pediu=user_id)
         tipo = "text/csv"
     else:
-        anexo = export_service.gerar_pdf(ciclo, links=False)
+        anexo = export_service.gerar_pdf(ciclo, links=False, quem_pediu=user_id)
         tipo = "application/pdf"
     if len(anexo) > email_service.RELATORIO_MAX_BYTES:
         raise HTTPException(status_code=413, detail=ERRO_ANEXO_GRANDE)

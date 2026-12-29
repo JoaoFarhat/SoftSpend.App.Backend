@@ -46,7 +46,7 @@ from dtos.tipos import (
     PAGO_POR_EMPRESA,
     PAGO_POR_PROPRIO,
 )
-from services import storage_service
+from services import acesso_ciclo, storage_service
 from services.dia_calendario import data_do_dia
 
 logger = logging.getLogger(__name__)
@@ -111,12 +111,15 @@ def _tem_pago_por(ciclo: models.Ciclo) -> bool:
     return any(gasto.pago_por for gasto in _gastos_da_viagem(ciclo))
 
 
-def _total_a_reembolsar(ciclo: models.Ciclo) -> Decimal:
+def _total_a_reembolsar(ciclo: models.Ciclo, quem_pediu: str | None = None) -> Decimal:
+    dono = ciclo.id_usuario
+    conta = quem_pediu or dono
     return sum(
         (
             Decimal(gasto.valor or 0)
             for gasto in _gastos_da_viagem(ciclo)
             if gasto.pago_por == PAGO_POR_PROPRIO
+            and acesso_ciclo.conta_que_lancou(gasto.criado_por, dono) == conta
         ),
         Decimal("0.00"),
     )
@@ -264,6 +267,7 @@ def _arquivo_no_pacote(gasto: models.Gasto, arquivos_zip: dict[str, str | None])
 def gerar_csv(
     ciclo: models.Ciclo,
     arquivos_zip: dict[str, str | None] | None = None,
+    quem_pediu: str | None = None,
 ) -> bytes:
     """Uma linha por gasto, com o dia repetido para facilitar filtro/pivot.
 
@@ -273,6 +277,10 @@ def gerar_csv(
     `arquivos_zip` (so no pacote ZIP: `comprovante_key` -> nome do arquivo, ou
     `None` se a nota nao baixou) acrescenta a coluna "Arquivo do comprovante" no
     fim. Sem ele o CSV sai exatamente como antes do pacote.
+
+    `quem_pediu` limita a linha "A reembolsar" aos gastos lancados por essa
+    conta (vazio de quem lancou = dono); sem ele, vale o dono. As linhas de
+    gastos continuam com a viagem inteira.
     """
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";", quoting=csv.QUOTE_MINIMAL)
@@ -283,7 +291,9 @@ def gerar_csv(
     writer.writerow(["Valor total", _valor_csv(ciclo.valor_total)])
     writer.writerow(["Gasto total", _valor_csv(ciclo.gasto_total)])
     if tem_marca:
-        writer.writerow(["A reembolsar", _valor_csv(_total_a_reembolsar(ciclo))])
+        writer.writerow([
+            "A reembolsar", _valor_csv(_total_a_reembolsar(ciclo, quem_pediu))
+        ])
     writer.writerow(["Diária", _valor_csv(ciclo.diaria)])
     writer.writerow([])
     cabecalho = [
@@ -484,6 +494,7 @@ def gerar_pdf(
     agora: datetime | None = None,
     arquivos_zip: dict[str, str | None] | None = None,
     links: bool = True,
+    quem_pediu: str | None = None,
 ) -> bytes:
     """Relatorio em PDF.
 
@@ -495,6 +506,10 @@ def gerar_pdf(
     o link "original" de baixo da miniatura e nao assina URL nenhuma; com
     `comprovantes=link` a celula vira a miniatura. Com `True` (padrao) o PDF
     sai como antes.
+
+    `quem_pediu` limita o quadro "A reembolsar" aos gastos lancados por essa
+    conta (vazio de quem lancou = dono); sem ele, vale o dono. A listagem e o
+    "Total por quem pagou" continuam com a viagem inteira.
     """
     estilos = _estilos()
     if arquivos_zip is not None:
@@ -592,7 +607,7 @@ def gerar_pdf(
             ciclo,
             indice,
             estilos,
-            _total_a_reembolsar(ciclo) if tem_marca else None,
+            _total_a_reembolsar(ciclo, quem_pediu) if tem_marca else None,
         ),
         Spacer(1, 6 * mm),
         tabela,
@@ -813,7 +828,9 @@ def _baixar_nota_para_o_pacote(zf: zipfile.ZipFile, pasta: str, key: str, nome: 
         _apagar(parcial)
 
 
-def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int]:
+def _montar_zip(
+    ciclo: models.Ciclo, caminho: str, pasta: str, quem_pediu: str | None = None
+) -> tuple[int, int]:
     arquivos_zip: dict[str, str | None] = {}
     faltando: list[tuple[int, date | None, str | None]] = []
     total_notas = 0
@@ -845,8 +862,8 @@ def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int
                 arquivos_zip[key] = nome
                 total_notas += tamanho
 
-        pdf_bytes = gerar_pdf(ciclo, arquivos_zip=arquivos_zip)
-        csv_bytes = gerar_csv(ciclo, arquivos_zip=arquivos_zip)
+        pdf_bytes = gerar_pdf(ciclo, arquivos_zip=arquivos_zip, quem_pediu=quem_pediu)
+        csv_bytes = gerar_csv(ciclo, arquivos_zip=arquivos_zip, quem_pediu=quem_pediu)
         faltando_bytes = _texto_faltando(faltando) if faltando else b""
         if total_notas + len(pdf_bytes) + len(csv_bytes) + len(faltando_bytes) > teto:
             raise PacoteGrandeDemais()
@@ -863,11 +880,12 @@ def _montar_zip(ciclo: models.Ciclo, caminho: str, pasta: str) -> tuple[int, int
     return len(arquivos_zip) - len(faltando), len(faltando)
 
 
-def gerar_zip(ciclo: models.Ciclo) -> str:
+def gerar_zip(ciclo: models.Ciclo, quem_pediu: str | None = None) -> str:
     """Monta o pacote num arquivo temporario e devolve o caminho.
 
     Quem chama apaga o arquivo depois de enviar (`apagar_pacote`); em
     qualquer erro daqui o arquivo ja sai apagado. Nunca vai para o bucket.
+    `quem_pediu` segue para o "A reembolsar" do PDF e do CSV embutidos.
     """
     if not storage_service.esta_configurado():
         raise ArmazenamentoIndisponivel()
@@ -890,7 +908,7 @@ def gerar_zip(ciclo: models.Ciclo) -> str:
 
         descritor, caminho = tempfile.mkstemp(dir=pasta, prefix="pacote-", suffix=".zip")
         os.close(descritor)
-        incluidas, ausentes = _montar_zip(ciclo, caminho, pasta)
+        incluidas, ausentes = _montar_zip(ciclo, caminho, pasta, quem_pediu)
     except BaseException:
         _apagar(caminho)
         raise

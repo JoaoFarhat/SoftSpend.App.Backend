@@ -80,11 +80,12 @@ def _criar_ciclo(db: Session, ciclo: CicloRequest, user_id: str):
 def anotar(
     db: Session, ciclos: list[models.Ciclo], user_id: str, com_membros: bool = True
 ) -> list[models.Ciclo]:
-    """Preenche `papel` e `membros` do `CicloResponse` (regra 8).
+    """Preenche `papel`, `membros` e as anotações internas do reembolso.
 
     Atributos comuns na instância (não mapeados), lidos pelo `from_attributes`.
-    `com_membros=False` deixa `membros` nulo sem consultar nada: o resumo sem
-    `compartilhadas=true` segue como antes.
+    `quem_pediu` e `dono` alimentam campos com `exclude=True` do
+    `CicloResponse`. `com_membros=False` deixa `membros` nulo sem consultar
+    nada: o resumo sem `compartilhadas=true` segue como antes.
     """
     membros = (
         participante_repository.listar_por_ciclos(db, ciclos) if com_membros else {}
@@ -92,6 +93,10 @@ def anotar(
     for ciclo in ciclos:
         ciclo.papel = acesso_ciclo.DONO if ciclo.id_usuario == user_id else acesso_ciclo.CONVIDADO
         ciclo.membros = membros.get(ciclo.id, []) if com_membros else None
+        # O `CicloResponse` usa estes dois para calcular o "a reembolsar" da
+        # conta que pediu; os campos têm `exclude=True` e nunca saem no JSON.
+        ciclo.quem_pediu = user_id
+        ciclo.dono = ciclo.id_usuario
     return ciclos
 
 

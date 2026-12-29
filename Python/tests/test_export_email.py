@@ -434,7 +434,7 @@ def test_geral_no_teto_da_429_antes_de_montar_o_anexo(ambiente, monkeypatch, for
 def test_envio_normal_continua_reservando_as_duas_vagas(ambiente, monkeypatch):
     from services import export_service
 
-    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo: b"csv")
+    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo, **kwargs: b"csv")
     ciclo_id = ambiente.viagem()
 
     resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato="csv")
@@ -450,7 +450,7 @@ def test_teto_zero_ignora_contador_antigo_e_nao_reserva(ambiente, monkeypatch):
 
     monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_DIARIO", "0")
     monkeypatch.setenv("EMAIL_RELATORIO_LIMITE_GERAL", "0")
-    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo: b"csv")
+    monkeypatch.setattr(export_service, "gerar_csv", lambda ciclo, **kwargs: b"csv")
     ciclo_id = ambiente.viagem()
     _gravar_uso(ambiente, USER_A, 99)
     _gravar_uso(ambiente, "geral", 99)
@@ -561,7 +561,7 @@ def test_anexo_acima_de_10_mb_da_413_sem_chamar_o_ses(ambiente, monkeypatch):
     monkeypatch.setattr(
         export_service,
         "gerar_csv",
-        lambda ciclo: b"x" * (10 * 1024 * 1024 + 1),
+        lambda ciclo, **kwargs: b"x" * (10 * 1024 * 1024 + 1),
     )
     ciclo_id = ambiente.viagem()
     resposta = _enviar(ambiente.como(USER_A), ciclo_id, formato="csv")
@@ -576,7 +576,7 @@ def test_anexo_de_exatamente_10_mb_passa(ambiente, monkeypatch):
     from services import export_service
 
     monkeypatch.setattr(
-        export_service, "gerar_csv", lambda ciclo: b"x" * (10 * 1024 * 1024)
+        export_service, "gerar_csv", lambda ciclo, **kwargs: b"x" * (10 * 1024 * 1024)
     )
     ciclo_id = ambiente.viagem()
     assert _enviar(ambiente.como(USER_A), ciclo_id, formato="csv").status_code == 204
