@@ -105,7 +105,7 @@ def get_ciclos_resumo(
     user_id: str,
     antes_de: int | None = None,
     skip: int = 0,
-    limit: int = 1000,
+    limit: int = 20,
     compartilhadas: bool = False,
 ):
     ciclos = ciclo_repository.get_ciclos_resumo(
