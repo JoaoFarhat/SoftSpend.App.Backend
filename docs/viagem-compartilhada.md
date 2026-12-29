@@ -132,7 +132,8 @@ banco, `PRAGMA foreign_keys=ON`):
   agindo).
 
 `Python/tests/test_viagem_convite.py` (todo convidado entra pelo código): ver
-§8.7.
+§8.7. `Python/tests/test_reembolsar_por_pessoa.py` cobre o "a reembolsar" de
+cada conta nas cinco rotas que devolvem a viagem e nos exports.
 
 ## 8. Convite e participantes (regras 5 a 8)
 
@@ -230,6 +231,13 @@ duplicar; de contas diferentes, o segundo recebe 400. Ordem das travas: viagem
 - `GastoResponse.lancado_por`: `criado_por` (id da conta). `null` = gasto
   antigo ou de conta apagada, que vale como do dono. Quem saiu continua com o
   id no gasto, mas some de `membros`.
+- `CicloResponse.a_reembolsar` é por pessoa: soma só os gastos `PROPRIO` cuja
+  conta que lançou é a de quem pediu (`lancado_por`, vazio = dono), em reais e
+  sem consulta nova. Assim dono e convidado não veem o reembolso um do outro;
+  numa viagem sem convidado o número é o mesmo de antes. No relatório, a linha
+  do CSV e o quadro do PDF usam a conta de quem exportou, enquanto a listagem,
+  a coluna `Pago por` e o `Total por quem pagou` continuam com a viagem inteira
+  (`docs/quem-pagou.md`).
 
 ### 8.6 Resumo com `compartilhadas=true` (regra 7)
 

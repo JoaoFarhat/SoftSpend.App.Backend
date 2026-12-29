@@ -11,7 +11,7 @@ um destes valores:
 
 | Valor | Significado | Entra em `a_reembolsar`? |
 | --- | --- | --- |
-| `PROPRIO` | pago do próprio bolso | sim |
+| `PROPRIO` | pago do próprio bolso | sim, se lançado pela conta que pediu |
 | `EMPRESA` | pago no cartão da empresa | não |
 | `ADIANTAMENTO` | pago com adiantamento da empresa | não |
 
@@ -29,10 +29,17 @@ fora desta versão.
   `ADIANTAMENTO`) ou `null`.
 - `CicloResponse.a_reembolsar` é calculado na montagem da resposta, dos gastos
   já carregados nela, sem nenhuma consulta nova: soma do `valor` **em reais**
-  dos gastos com `pago_por = "PROPRIO"`. Gasto em moeda estrangeira entra pelo
-  `valor` convertido, nunca por `valor_original`. Como não é um contador
+  dos gastos com `pago_por = "PROPRIO"` lançados pela conta que pediu. A conta
+  que lançou é `criado_por` (`lancado_por` na resposta); vazio — gasto antigo
+  ou conta apagada — vale como o dono da viagem. Numa viagem sem convidado o
+  resultado é exatamente o total de antes. Gasto em moeda estrangeira entra
+  pelo `valor` convertido, nunca por `valor_original`. Como não é um contador
   gravado, editar valor ou marca, mover de dia e apagar gasto não exigem ajuste
   sob trava.
+- Para essa conta, o `ciclo_service` anota na instância quem pediu e o dono.
+  O `CicloResponse` lê essas anotações em campos com `exclude=True` e fora do
+  schema: a chave `a_reembolsar` continua saindo no JSON e nenhuma chave nova
+  aparece na resposta nem no OpenAPI.
 
 A marca não muda `saldo`, `gasto_total`, diária, teto da viagem nem a
 conciliação com a fatura: todo gasto continua contando no orçamento da viagem,
@@ -55,8 +62,12 @@ Com pelo menos um gasto marcado:
   marca) e, no fim, a tabela `Total por quem pagou`, em ordem fixa: do próprio
   bolso, cartão da empresa, adiantamento e não informado — somente as linhas
   presentes na viagem;
-- todos os totais usam o `valor` em reais dos gastos listados no próprio
-  relatório, então o `A reembolsar` não diverge da soma das linhas `PROPRIO`.
+- todos os totais usam o `valor` em reais. A linha/quadro `A reembolsar` é da
+  conta que exportou, pela mesma regra da API (`criado_por`, vazio = dono). A
+  listagem de gastos, a coluna `Pago por` e o `Total por quem pagou` seguem
+  com a viagem inteira; numa viagem compartilhada, por isso, o `A reembolsar`
+  pode ser menor que a soma de todas as linhas `PROPRIO` do relatório. Vale
+  para CSV, PDF, o PDF/CSV embutidos no ZIP e o anexo enviado por e-mail.
 
 ## Banco
 
@@ -65,4 +76,5 @@ anulável. Não há backfill: gastos antigos ficam `NULL` ("não informado") e n
 entram no reembolso. O `downgrade` só derruba a coluna. Como toda migration, é
 preciso aplicá-la no MySQL local e no MySQL da EC2.
 
-Os testes ficam em `Python/tests/test_quem_pagou.py`.
+Os testes ficam em `Python/tests/test_quem_pagou.py` e a separação por pessoa
+em `Python/tests/test_reembolsar_por_pessoa.py`.

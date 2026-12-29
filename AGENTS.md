@@ -253,13 +253,21 @@ No `PUT`, sem a chave `pago_por` o servidor mantém a gravada (app antigo);
 `null` limpa e valor aceito troca.
 
 `CicloResponse.a_reembolsar` soma o `valor` em reais dos gastos `PROPRIO`
-já carregados na resposta — nunca é contador gravado nem custa SELECT novo;
-gasto em moeda estrangeira entra pelo valor convertido. A marca não altera
-`saldo`, `gasto_total`, diária, teto da viagem nem conciliação. Relatório de
-viagem sem nenhuma marca sai como antes (CSV byte a byte); com alguma marca,
-o CSV ganha "A reembolsar" e "Pago por", e o PDF ganha o quadro do topo, a
-marca sob a categoria e "Total por quem pagou" com "Não informado" quando
-houver. Testes em `tests/test_quem_pagou.py`.
+lançados pela conta que pediu, já carregados na resposta — nunca é contador
+gravado nem custa SELECT novo. `ciclo_service.anotar` guarda na instância
+quem pediu e o dono; o `CicloResponse` lê esses dois em campos com
+`exclude=True` (nunca saem no JSON) e compara `lancado_por or dono` com quem
+pediu. `lancado_por` vazio vale como dono (gasto antigo ou conta apagada);
+sem quem pediu, vale o dono, então viagem sem convidado sai exatamente como
+antes. Gasto em moeda estrangeira entra pelo valor convertido. A marca não
+altera `saldo`, `gasto_total`, diária, teto da viagem nem conciliação.
+Relatório de viagem sem nenhuma marca sai como antes (CSV byte a byte); com
+alguma marca, o CSV ganha "A reembolsar" e "Pago por", e o PDF ganha o quadro
+do topo, a marca sob a categoria e "Total por quem pagou" com "Não informado"
+quando houver. No CSV, no PDF, no ZIP e no anexo por e-mail, "A reembolsar" é
+o total de quem exportou; a listagem, "Pago por" e "Total por quem pagou"
+seguem com a viagem inteira. Testes em `tests/test_quem_pagou.py` e
+`tests/test_reembolsar_por_pessoa.py`.
 
 ## Cotação do dia (servidor)
 
